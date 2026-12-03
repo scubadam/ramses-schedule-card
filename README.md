@@ -99,6 +99,19 @@ runner_entity: automation.ramses_calendar_overlay_runner
 | `max_switchpoints` | `number` | `6` | Maximum switchpoints per day in Evohome Sync mode. |
 | `min_temp` / `max_temp` / `temp_step` | `number` | From entity attributes | Optional setpoint limits and stepper increment (`°C`). |
 
+### Companion Card: Quick Boost (`custom:ramses-boost-card`)
+
+Bundled in the same HACS plugin — gives you 1-tap timed heating or hot water boosts (`temporary_override` with `duration`), inline boost temperature adjustment, live override end-time banner, and 1-tap **Resume Schedule** (`reset_zone_mode` / `reset_dhw_mode`):
+
+```yaml
+type: custom:ramses-boost-card
+entity: climate.living_room # or water_heater.stored_hw, or entities: [...]
+title: Living Room Boost
+boost_temp: 22.0
+durations: [30, 60, 120] # minutes
+show_temp_control: true
+```
+
 ---
 
 ## Local Development & Contributing

@@ -10,7 +10,7 @@
  * - Multi-language i18n (en, nl, de, fr) & automatic °C / °F conversion.
  */
 
-export const CARD_VERSION = "0.3.1";
+export const CARD_VERSION = "0.4.0";
 const RRULE_DAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
 
 export const I18N = {
@@ -48,6 +48,9 @@ export const I18N = {
     mergedDraftMsg: "Merged compatible HA slots into draft. Review and click Save to Evohome.",
     disabledHaMsg: "Paused HA overlays — now editing Evohome schedule directly.",
     clashBadge: "⚠ Overlaps {time}",
+    boostTitle: "Quick Boost", boostTarget: "Boost temp", resumeSchedule: "Resume Schedule",
+    overrideUntil: "Override active until {time}", overridePerm: "Permanent override active",
+    followingSchedule: "Following schedule", boostedOk: "Boosted for {dur}", resumedOk: "Resumed Evohome schedule",
   },
   nl: {
     days: ["Ma", "Di", "Wo", "Do", "Vr", "Za", "Zo"],
@@ -83,6 +86,9 @@ export const I18N = {
     mergedDraftMsg: "Compatibele HA-slots samengevoegd in concept. Controleer en sla op naar Evohome.",
     disabledHaMsg: "HA-overlays gepauzeerd — je bewerkt nu het Evohome-schema.",
     clashBadge: "⚠ Overlapt {time}",
+    boostTitle: "Snel boosten", boostTarget: "Boosttemp", resumeSchedule: "Schema hervatten",
+    overrideUntil: "Overschrijving actief tot {time}", overridePerm: "Permanente overschrijving actief",
+    followingSchedule: "Volgt schema", boostedOk: "Geboost voor {dur}", resumedOk: "Evohome-schema hervat",
   },
   de: {
     days: ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"],
@@ -118,6 +124,9 @@ export const I18N = {
     mergedDraftMsg: "Kompatible HA-Slots in Entwurf übernommen. Prüfen und auf Evohome speichern.",
     disabledHaMsg: "HA-Overlays pausiert — direkte Evohome-Bearbeitung aktiv.",
     clashBadge: "⚠ Überschneidet {time}",
+    boostTitle: "Schnell-Boost", boostTarget: "Boost-Temp", resumeSchedule: "Zeitplan fortsetzen",
+    overrideUntil: "Übersteuerung aktiv bis {time}", overridePerm: "Dauerhafte Übersteuerung aktiv",
+    followingSchedule: "Folgt Zeitplan", boostedOk: "Geboostet für {dur}", resumedOk: "Evohome-Zeitplan fortgesetzt",
   },
   fr: {
     days: ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"],
@@ -153,6 +162,9 @@ export const I18N = {
     mergedDraftMsg: "Points HA fusionnés dans le brouillon. Vérifiez et enregistrez sur Evohome.",
     disabledHaMsg: "Surcouches HA en pause — édition directe d'Evohome.",
     clashBadge: "⚠ Chevauche {time}",
+    boostTitle: "Boost rapide", boostTarget: "Temp. boost", resumeSchedule: "Reprendre programme",
+    overrideUntil: "Forçage actif jusqu'à {time}", overridePerm: "Forçage permanent actif",
+    followingSchedule: "Suit le programme", boostedOk: "Boosté pour {dur}", resumedOk: "Programme Evohome repris",
   },
 };
 
@@ -839,6 +851,197 @@ export class RamsesScheduleCard extends HTMLElement {
 if (typeof customElements !== "undefined" && !customElements.get("ramses-schedule-card")) {
   customElements.define("ramses-schedule-card", RamsesScheduleCard);
 }
+
+export function formatDurationLabel(mins) {
+  const m = Math.max(1, Math.round(Number(mins) || 60));
+  if (m % 60 === 0) return `${m / 60}h`;
+  if (m > 60) return `${Math.floor(m / 60)}h ${m % 60}m`;
+  return `${m}m`;
+}
+
+export class RamsesBoostCard extends HTMLElement {
+  static getStubConfig() {
+    return {
+      entity: "climate.living_room",
+      title: "",
+      boost_temp: 22.0,
+      durations: [60, 120],
+      show_temp_control: true,
+    };
+  }
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._config = null; this._hass = null;
+    this._entities = []; this._activeEntity = null;
+    this._boostTempC = 22.0;
+    this._busy = false; this._statusMsg = null; this._statusTimer = null;
+  }
+  setConfig(config) {
+    const list = Array.isArray(config?.entities) && config.entities.length > 0
+      ? config.entities.map((e) => (typeof e === "string" ? { entity: e } : e)).filter((e) => e?.entity)
+      : config?.entity ? [{ entity: config.entity, name: config.title }] : [];
+    if (list.length === 0) throw new Error(I18N.en.configRequired);
+    this._entities = list;
+    this._activeEntity = list[0].entity;
+    const durations = Array.isArray(config.durations) && config.durations.length > 0
+      ? config.durations.map(Number).filter((n) => n > 0)
+      : [60, 120];
+    this._config = {
+      boost_temp: 22.0,
+      show_temp_control: true,
+      ...config,
+      durations,
+      entity: this._activeEntity,
+    };
+    this._boostTempC = Number(this._config.boost_temp ?? 22.0);
+    this._render();
+  }
+  set hass(hass) {
+    this._hass = hass;
+    this._render();
+  }
+  getCardSize() { return 3; }
+  _getStateObj() { return this._hass && this._activeEntity ? this._hass.states[this._activeEntity] || null : null; }
+  _isDhw() { return String(this._activeEntity || "").startsWith("water_heater."); }
+  _lang() { const raw = (this._config?.language || this._hass?.locale?.language || this._hass?.language || "en").slice(0, 2).toLowerCase(); return I18N[raw] || I18N.en; }
+  _t(key, vars = {}) { let str = this._lang()[key] ?? I18N.en[key] ?? key; for (const [k, v] of Object.entries(vars)) str = str.replace(`{${k}}`, String(v)); return str; }
+  _tempUnit() { return this._config?.temperature_unit || this._hass?.config?.unit_system?.temperature || "°C"; }
+  _isFahrenheit() { return this._tempUnit() === "°F"; }
+  _formatTemp(tempC, decimals = 1) { if (tempC == null || isNaN(tempC)) return "--"; return this._isFahrenheit() ? `${((Number(tempC) * 9) / 5 + 32).toFixed(decimals)}°F` : `${Number(tempC).toFixed(decimals)}°C`; }
+  _minTempC() { const s = this._getStateObj(); return this._isDhw() ? Number(this._config?.min_temp ?? s?.attributes?.min_temp ?? 35.0) : Number(this._config?.min_temp ?? s?.attributes?.min_temp ?? 5.0); }
+  _maxTempC() { const s = this._getStateObj(); return this._isDhw() ? Number(this._config?.max_temp ?? s?.attributes?.max_temp ?? 80.0) : Number(this._config?.max_temp ?? s?.attributes?.max_temp ?? 35.0); }
+  _tempStepC() { const s = this._getStateObj(); return this._isDhw() ? Number(this._config?.temp_step ?? 1.0) : Number(this._config?.temp_step ?? s?.attributes?.target_temp_step ?? 0.5); }
+  _setStatus(type, text) { this._statusMsg = { type, text }; if (this._statusTimer) clearTimeout(this._statusTimer); this._statusTimer = setTimeout(() => { this._statusMsg = null; this._render(); }, 5000); this._render(); }
+  _selectZone(entityId) {
+    if (entityId === this._activeEntity) return;
+    this._activeEntity = entityId;
+    this._config.entity = entityId;
+    this._render();
+  }
+  async _triggerBoost(mins) {
+    if (!this._hass || this._busy) return;
+    this._busy = true; this._render();
+    try {
+      if (this._isDhw()) {
+        if (this._config.boost_temp != null && this._config.show_dhw_temp) {
+          await this._hass.callService("ramses_cc", "set_dhw_params", { entity_id: this._activeEntity, setpoint: Number(this._boostTempC) });
+        }
+        await this._hass.callService("ramses_cc", "set_dhw_mode", {
+          entity_id: this._activeEntity,
+          mode: "temporary_override",
+          active: true,
+          duration: { minutes: Number(mins) },
+        });
+      } else {
+        await this._hass.callService("ramses_cc", "set_zone_mode", {
+          entity_id: this._activeEntity,
+          mode: "temporary_override",
+          setpoint: Number(this._boostTempC),
+          duration: { minutes: Number(mins) },
+        });
+      }
+      this._busy = false;
+      this._setStatus("ok", this._t("boostedOk", { dur: formatDurationLabel(mins) }));
+    } catch (err) { this._busy = false; this._setStatus("err", err?.message || String(err)); }
+  }
+  async _resumeSchedule() {
+    if (!this._hass || this._busy) return;
+    this._busy = true; this._render();
+    try {
+      await this._hass.callService("ramses_cc", this._isDhw() ? "reset_dhw_mode" : "reset_zone_mode", { entity_id: this._activeEntity });
+      this._busy = false;
+      this._setStatus("ok", this._t("resumedOk"));
+    } catch (err) { this._busy = false; this._setStatus("err", err?.message || String(err)); }
+  }
+  _overrideBannerInfo(s) {
+    const modeObj = s?.attributes?.mode || s?.attributes?.params?.mode;
+    const m = modeObj?.mode;
+    if (!m || m === "follow_schedule") return { active: false, text: this._t("followingSchedule") };
+    if (modeObj?.until) {
+      const d = new Date(modeObj.until);
+      const timeStr = isNaN(d.getTime()) ? String(modeObj.until).slice(11, 16) : `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+      return { active: true, text: this._t("overrideUntil", { time: timeStr }) };
+    }
+    return { active: true, text: this._t("overridePerm") };
+  }
+  _render() {
+    if (!this._config) return;
+    const s = this._getStateObj();
+    const isDhw = this._isDhw();
+    const curZoneCfg = this._entities.find((e) => e.entity === this._activeEntity);
+    const title = this._entities.length > 1
+      ? (this._config.title || curZoneCfg?.name || s?.attributes?.friendly_name || this._activeEntity)
+      : (this._config.title || s?.attributes?.friendly_name || this._activeEntity);
+    const cur = s?.attributes?.current_temperature, sp = s?.attributes?.temperature;
+    const metaText = !s ? "" : isDhw ? (cur != null ? `${this._formatTemp(cur)} · ${s.state}` : s.state) : (cur != null && sp != null ? `${this._formatTemp(cur)} → ${this._formatTemp(sp)}` : s.state);
+    const ov = this._overrideBannerInfo(s);
+
+    const styles = `<style>
+      :host{display:block}ha-card{padding:14px 16px;color:var(--primary-text-color);font-family:var(--paper-font-body1_-_font-family,Roboto,sans-serif)}
+      .header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap}
+      .title{font-size:15px;font-weight:600}.meta-pill{font-size:12px;padding:2px 8px;border-radius:999px;background:var(--secondary-background-color,rgba(128,128,128,.15));color:var(--secondary-text-color)}
+      .zone-tabs,.btn-row{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;align-items:center}
+      .ov-bar{font-size:12px;padding:6px 10px;border-radius:8px;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;gap:8px}
+      .ov-bar.active{background:rgba(245,158,11,.15);border:1px solid rgba(245,158,11,.45);color:#fbbf24}
+      .ov-bar.idle{background:var(--secondary-background-color,rgba(128,128,128,.1));color:var(--secondary-text-color)}
+      button{font:inherit;cursor:pointer;border:1px solid var(--divider-color,rgba(128,128,128,.3));background:var(--secondary-background-color,rgba(128,128,128,.12));color:var(--primary-text-color);border-radius:8px;padding:6px 12px;font-size:12px;font-weight:500;display:inline-flex;align-items:center;gap:4px}
+      button:hover:not(:disabled){border-color:var(--primary-color)}button:disabled{opacity:.45;cursor:not-allowed}
+      button.boost{background:rgba(245,158,11,.16);border-color:rgba(245,158,11,.5);color:#fbbf24}
+      button.selected{background:var(--primary-color);color:var(--text-primary-color,#fff);border-color:var(--primary-color)}
+      .temp-row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;padding:6px 10px;border-radius:8px;background:var(--secondary-background-color,rgba(128,128,128,.08))}
+      .stepper{display:inline-flex;align-items:center;gap:6px}.stepper button{width:28px;height:28px;padding:0;justify-content:center;font-size:16px;font-weight:600}
+      .temp-val{min-width:54px;text-align:center;font-size:14px;font-weight:600}
+      .status-banner{margin-top:8px;padding:7px 10px;border-radius:8px;font-size:12px}
+      .status-banner.ok{background:rgba(16,185,129,.16);color:var(--success-color,#10b981)}.status-banner.err{background:rgba(239,68,68,.16);color:var(--error-color,#ef4444)}
+    </style>`;
+
+    const zoneTabsHtml = this._entities.length > 1
+      ? `<div class="zone-tabs">${this._entities.map((item) => {
+          const st = this._hass?.states?.[item.entity];
+          return `<button class="${item.entity === this._activeEntity ? "selected" : ""}" data-zone="${escapeHtml(item.entity)}">${escapeHtml(item.name || st?.attributes?.friendly_name || item.entity)}</button>`;
+        }).join("")}</div>`
+      : "";
+
+    if (!s) {
+      this.shadowRoot.innerHTML = `${styles}<ha-card>${zoneTabsHtml}<div style="font-size:13px;color:var(--secondary-text-color)">${escapeHtml(this._t("entityMissing", { entity: this._activeEntity }))}</div></ha-card>`;
+      this._bindEvents();
+      return;
+    }
+
+    const tempCtrlHtml = !isDhw && this._config.show_temp_control
+      ? `<div class="temp-row"><span style="font-size:12px;color:var(--secondary-text-color)">${escapeHtml(this._t("boostTarget"))}</span><div class="stepper"><button id="b-dec">−</button><span class="temp-val">${this._formatTemp(this._boostTempC)}</span><button id="b-inc">+</button></div></div>`
+      : "";
+
+    const durBtnsHtml = this._config.durations
+      .map((m) => `<button class="boost" data-boost-min="${m}" ${this._busy ? "disabled" : ""}>🔥 ${escapeHtml(formatDurationLabel(m))}</button>`)
+      .join("");
+
+    const statusHtml = this._statusMsg ? `<div class="status-banner ${this._statusMsg.type}">${escapeHtml(this._statusMsg.text)}</div>` : "";
+
+    this.shadowRoot.innerHTML = `${styles}<ha-card>
+      <div class="header"><span class="title">${escapeHtml(title)}</span><span class="meta-pill">${escapeHtml(metaText)}</span></div>
+      ${zoneTabsHtml}
+      <div class="ov-bar ${ov.active ? "active" : "idle"}"><span>${ov.active ? "🔥 " : ""}${escapeHtml(ov.text)}</span></div>
+      ${tempCtrlHtml}
+      <div class="btn-row" style="margin-bottom:0">${durBtnsHtml}<button id="b-resume" ${this._busy ? "disabled" : ""}>↺ ${escapeHtml(this._t("resumeSchedule"))}</button></div>
+      ${statusHtml}
+    </ha-card>`;
+    this._bindEvents();
+  }
+  _bindEvents() {
+    const r = this.shadowRoot;
+    r.querySelectorAll("[data-zone]").forEach((el) => el.addEventListener("click", () => this._selectZone(el.dataset.zone)));
+    r.getElementById("b-dec")?.addEventListener("click", () => { this._boostTempC = Math.max(this._minTempC(), Math.round((this._boostTempC - this._tempStepC()) * 10) / 10); this._render(); });
+    r.getElementById("b-inc")?.addEventListener("click", () => { this._boostTempC = Math.min(this._maxTempC(), Math.round((this._boostTempC + this._tempStepC()) * 10) / 10); this._render(); });
+    r.querySelectorAll("[data-boost-min]").forEach((el) => el.addEventListener("click", () => this._triggerBoost(Number(el.dataset.boostMin))));
+    r.getElementById("b-resume")?.addEventListener("click", () => this._resumeSchedule());
+  }
+}
+
+if (typeof customElements !== "undefined" && !customElements.get("ramses-boost-card")) {
+  customElements.define("ramses-boost-card", RamsesBoostCard);
+}
 if (typeof window !== "undefined") {
   window.customCards = window.customCards || [];
   if (!window.customCards.some((c) => c.type === "ramses-schedule-card")) {
@@ -846,6 +1049,14 @@ if (typeof window !== "undefined") {
       type: "ramses-schedule-card",
       name: "RAMSES Schedule Card",
       description: "Two-way Evohome / RAMSES-II heating & hot water schedule editor with native HA Local Calendar overlays.",
+      preview: false,
+    });
+  }
+  if (!window.customCards.some((c) => c.type === "ramses-boost-card")) {
+    window.customCards.push({
+      type: "ramses-boost-card",
+      name: "RAMSES Boost Card",
+      description: "Quick timed heating & hot water boost card with override status and 1-tap Resume Schedule for ramses_cc.",
       preview: false,
     });
   }

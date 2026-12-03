@@ -6,7 +6,9 @@ import {
   parseRrule,
   buildRrule,
   formatRruleBadge,
+  formatDurationLabel,
   RamsesScheduleCard,
+  RamsesBoostCard,
   I18N,
 } from "../ramses-schedule-card.js";
 
@@ -241,5 +243,76 @@ describe("RamsesScheduleCard component integration", () => {
 
     card.shadowRoot.querySelector('[data-ov-dhw="off"]').click();
     expect(card.shadowRoot.getElementById("ov-use-temp")).toBeNull();
+  });
+});
+
+describe("RamsesBoostCard component integration", () => {
+  beforeEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it("formats duration labels cleanly", () => {
+    expect(formatDurationLabel(30)).toBe("30m");
+    expect(formatDurationLabel(60)).toBe("1h");
+    expect(formatDurationLabel(90)).toBe("1h 30m");
+    expect(formatDurationLabel(120)).toBe("2h");
+  });
+
+  it("triggers timed heating boost and Resume Schedule", async () => {
+    const card = new RamsesBoostCard();
+    document.body.appendChild(card);
+    card.setConfig({
+      entity: "climate.living_room",
+      boost_temp: 24.0,
+      durations: [60, 120],
+    });
+    const hass = makeMockHass();
+    card.hass = hass;
+
+    // Step boost temp up to 24.5°C
+    card.shadowRoot.getElementById("b-inc").click();
+    expect(card._boostTempC).toBe(24.5);
+
+    // Click 1h boost button
+    card.shadowRoot.querySelector('[data-boost-min="60"]').click();
+    expect(hass.callService).toHaveBeenCalledWith("ramses_cc", "set_zone_mode", {
+      entity_id: "climate.living_room",
+      mode: "temporary_override",
+      setpoint: 24.5,
+      duration: { minutes: 60 },
+    });
+
+    // Wait for busy flag to clear then click Resume Schedule
+    await Promise.resolve();
+    card.shadowRoot.getElementById("b-resume").click();
+    expect(hass.callService).toHaveBeenCalledWith("ramses_cc", "reset_zone_mode", {
+      entity_id: "climate.living_room",
+    });
+  });
+
+  it("triggers timed DHW boost and displays override banner", async () => {
+    const card = new RamsesBoostCard();
+    document.body.appendChild(card);
+    card.setConfig({
+      entity: "water_heater.stored_hw",
+      durations: [60],
+    });
+    const hass = makeMockHass();
+    hass.states["water_heater.stored_hw"].attributes.mode = {
+      mode: "temporary_override",
+      active: true,
+      until: "2026-12-03T18:30:00",
+    };
+    card.hass = hass;
+
+    expect(card.shadowRoot.querySelector(".ov-bar.active").textContent).toContain("18:30");
+
+    card.shadowRoot.querySelector('[data-boost-min="60"]').click();
+    expect(hass.callService).toHaveBeenCalledWith("ramses_cc", "set_dhw_mode", {
+      entity_id: "water_heater.stored_hw",
+      mode: "temporary_override",
+      active: true,
+      duration: { minutes: 60 },
+    });
   });
 });

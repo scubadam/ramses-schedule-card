@@ -1,6 +1,6 @@
 {
   "name": "ramses-schedule-card",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Zero-dependency Home Assistant Lovelace card for two-way Evohome / RAMSES-II schedule editing and Local Calendar overlays via ramses_cc.",
   "type": "module",
   "main": "ramses-schedule-card.js",
