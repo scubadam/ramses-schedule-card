@@ -439,7 +439,7 @@ export class RamsesScheduleCard extends HTMLElement {
     day.switchpoints[idx].heat_setpoint = Math.max(this._minTempC(), Math.min(this._maxTempC(), Math.round((cur + delta) * 10) / 10));
     this._render();
   }
-  _toggleDhw(idx) { if (this._mode !== "sync" || !this._draftSchedule || !this._isDhw()) return; this._draftSchedule[this._selectedDay].switchpoints[idx].enabled = !Boolean(this._draftSchedule[this._selectedDay].switchpoints[idx].enabled); this._render(); }
+  _toggleDhw(idx) { if (this._mode !== "sync" || !this._draftSchedule || !this._isDhw()) return; this._draftSchedule[this._selectedDay].switchpoints[idx].enabled = !this._draftSchedule[this._selectedDay].switchpoints[idx].enabled; this._render(); }
   _addSwitchpoint() {
     if (this._mode !== "sync" || !this._draftSchedule) return;
     const day = this._draftSchedule[this._selectedDay];
