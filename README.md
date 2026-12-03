@@ -67,6 +67,28 @@ calendar_entity: calendar.evohome_schedules
 runner_entity: automation.ramses_calendar_overlay_runner
 ```
 
+### Linking Your `ramses_cc` Entities & Configuration Reference
+
+1. Find your zone and hot water entity IDs under **Settings → Devices & Services → RAMSES RF → Entities**:
+   - **Heating zones:** `climate.<controller>_<zone>` (e.g. `climate.controller_01_190681_living_room`)
+   - **Hot water (DHW):** `water_heater.stored_hw`
+   - Do **not** point the card at the top-level controller entity (`climate.controller_01_xxxxxx`) — schedules belong to individual zones and DHW.
+2. Put that entity ID in `entity:` (or list multiple under `entities:`). If you use HA Overlay mode, set `calendar_entity:` to your Local Calendar (e.g. `calendar.evohome_schedules`) and `runner_entity:` to the automation created from our Blueprint.
+
+| Option | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `entity` | `string` | *(required unless `entities` set)* | Single `ramses_cc` `climate.*` or `water_heater.*` entity ID. |
+| `entities` | `list` | — | Optional list of entities (strings or `{ entity, name }`) to switch zones inside one card. |
+| `title` | `string` | Entity friendly name | Custom card header title. |
+| `mode` | `overlay` \| `sync` | `overlay` | Initial mode (`overlay` = Evohome read-only + HA calendar overlays; `sync` = direct Evohome edit). |
+| `calendar_entity` | `string` | `calendar.evohome_schedules` | Local Calendar entity storing HA overlays. |
+| `runner_entity` | `string` | `automation.ramses_calendar_overlay_runner` | Blueprint automation entity (enables the Pause/Active pill & Mode-Switch pause). |
+| `language` | `en` \| `nl` \| `de` \| `fr` | Auto (`hass.locale.language`) | UI language override (falls back to English). |
+| `temperature_unit` | `°C` \| `°F` | Auto (`hass.config.unit_system`) | Display unit override. Evohome & calendar storage always use `°C` internally for consistency. |
+| `time_step` | `number` | `10` | Switchpoint time snap in minutes (Evohome uses 10-minute increments). |
+| `max_switchpoints` | `number` | `6` | Maximum switchpoints per day in Evohome Sync mode. |
+| `min_temp` / `max_temp` / `temp_step` | `number` | From entity attributes | Optional setpoint limits and stepper increment (`°C`). |
+
 ---
 
 ## Local Development & Contributing
