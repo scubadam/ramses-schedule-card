@@ -2,6 +2,16 @@
 
 A **zero-dependency** Home Assistant Lovelace card for **Honeywell Evohome / RAMSES-II** heating and hot water schedules via [`ramses_cc`](https://github.com/ramses-rf/ramses_cc).
 
+## Screenshots
+
+| Heating Schedule | Hot Water + Fortnightly Legionella Overlay |
+| :---: | :---: |
+| ![Heating Schedule](docs/images/heating-schedule.png) | ![Hot Water Schedule with Legionella Overlay](docs/images/hot-water-overlay.png) |
+
+| Google Calendar-Style Custom Recurrence | Smart Mode-Switch Warning |
+| :---: | :---: |
+| ![Custom Recurrence](docs/images/custom-recurrence.png) | ![Mode-Switch Dialog](docs/images/mode-switch-dialog.png) |
+
 ## Features
 
 - **Two Modes in One Card:**
