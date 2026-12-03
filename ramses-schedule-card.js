@@ -238,7 +238,7 @@ export function buildRrule(form) {
 export function formatRruleBadge(rrule, tFn) {
   if (!rrule) return tFn("onceBadge");
   const p = parseRrule(rrule);
-  let base = "";
+  let base;
   if (p.freq === "DAILY") base = p.interval === 1 ? tFn("dailyBadge") : `Every ${p.interval}d`;
   else if (p.freq === "WEEKLY") base = p.interval === 1 ? tFn("weeklyBadge") : `Every ${p.interval}w`;
   else if (p.freq === "MONTHLY") base = p.interval === 1 ? tFn("monthlyBadge") : `Every ${p.interval}mo`;
@@ -377,7 +377,7 @@ export class RamsesScheduleCard extends HTMLElement {
     for (const ev of this._calendarEvents) {
       const dtStart = ev?.start?.dateTime, dtEnd = ev?.end?.dateTime;
       if (!dtStart || !dtEnd) continue;
-      let meta = null; try { meta = JSON.parse(ev.description || "{}"); } catch (_) { continue; }
+      let meta; try { meta = JSON.parse(ev.description || "{}"); } catch (_) { continue; }
       if (!meta || meta.entity !== target) continue;
       const uid = ev.uid || `${ev.summary}-${dtStart}`;
       if (byUid.has(uid)) continue;
@@ -591,7 +591,7 @@ export class RamsesScheduleCard extends HTMLElement {
     const isDhw = this._isDhw();
     const bars = segments.map((seg) => {
       const widthPct = ((seg.end - seg.start) / 1440) * 100;
-      let color = "rgba(128,128,128,0.22)", label = "";
+      let color = "rgba(128,128,128,0.22)", label;
       if (isDhw) {
         if (seg.enabled === false) label = this._t("off");
         else if (seg.tempC != null) { color = seg.tempC >= 58 ? "#ef4444" : "#8b5cf6"; label = widthPct > 18 ? `${this._t("on")} · ${this._formatTemp(seg.tempC, 0)}` : this._formatTemp(seg.tempC, 0); }
@@ -690,7 +690,7 @@ export class RamsesScheduleCard extends HTMLElement {
 
     if (!s) { this.shadowRoot.innerHTML = `${styles}<ha-card>${zoneTabsHtml}<div class="empty">${escapeHtml(this._t("entityMissing", { entity: this._activeEntity }))}</div></ha-card>`; this._bindEvents(); return; }
 
-    let bodyHtml = "";
+    let bodyHtml;
     if (!activeSchedule) {
       bodyHtml = `<div class="empty"><p>${escapeHtml(this._t("noSchedule"))}</p><button class="primary" id="btn-load-now" ${this._busy ? "disabled" : ""}>${escapeHtml(this._busy === "pull" ? this._t("pulling") : this._t("loadNow"))}</button></div>`;
     } else {
@@ -703,7 +703,7 @@ export class RamsesScheduleCard extends HTMLElement {
       }).join("");
 
       const evoBaseSegs = this._buildBaseSegments(this._controllerSchedule, this._selectedDay);
-      let timelineHtml = "";
+      let timelineHtml;
       if (isOverlay) {
         const dayHasActive = overlays.some((o) => o.active && o.days.includes(this._selectedDay));
         const combinedSegs = this._applyOverlaysToSegments(evoBaseSegs, this._selectedDay, overlays);
@@ -713,7 +713,7 @@ export class RamsesScheduleCard extends HTMLElement {
         timelineHtml = `<div class="timeline-wrap">${showDiff ? `<div class="timeline-label">${escapeHtml(this._t("draftTimeline"))}</div>` : ""}${this._renderSegmentsHtml(draftSegs, false)}${showDiff ? `<div class="timeline-label">${escapeHtml(this._t("controllerOverlay"))}</div>${this._renderSegmentsHtml(evoBaseSegs, true)}` : ""}<div class="ticks"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div></div>`;
       }
 
-      let slotsHtml = "";
+      let slotsHtml;
       if (isOverlay) {
         const unified = [];
         daySps.forEach((spItem) => unified.push({ sortMin: timeToMinutes(spItem.time_of_day), kind: "evohome", spItem }));
