@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>RAMSES Schedule Card — Local Preview</title>
+    <style>
+      :root {
+        --primary-color: #03a9f4;
+        --text-primary-color: #ffffff;
+        --primary-text-color: #e5e7eb;
+        --secondary-text-color: #9ca3af;
+        --card-background-color: #1c1c1e;
+        --secondary-background-color: #2c2c2e;
+        --divider-color: rgba(255, 255, 255, 0.14);
+        --success-color: #10b981;
+        --error-color: #ef4444;
+      }
+      body {
+        margin: 0;
+        padding: 20px;
+        background: #111;
+        color: var(--primary-text-color);
+        font-family: system-ui, -apple-system, Roboto, sans-serif;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 20px;
+      }
+      .col {
+        width: 100%;
+        max-width: 520px;
+      }
+      ha-card {
+        display: block;
+        background: var(--card-background-color);
+        border-radius: 14px;
+        border: 1px solid var(--divider-color);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="col">
+      <h3 style="margin:0 0 10px">Multi-Zone Heating + Hot Water Preview</h3>
+      <ramses-schedule-card id="card"></ramses-schedule-card>
+    </div>
+
+    <script type="module">
+      import "../ramses-schedule-card.js";
+
+      const week = (sps) =>
+        Array.from({ length: 7 }, (_, i) => ({
+          day_of_week: i,
+          switchpoints: sps.map((s) => ({ ...s })),
+        }));
+
+      const mockEvents = [
+        {
+          uid: "legionella-1",
+          recurrence_id: "20261203T203000",
+          summary: "Legionella 60°C",
+          start: { dateTime: "2026-12-03T20:30:00+00:00" },
+          end: { dateTime: "2026-12-03T22:00:00+00:00" },
+          rrule: "FREQ=WEEKLY;INTERVAL=2;BYDAY=TH",
+          description: JSON.stringify({
+            entity: "water_heater.stored_hw",
+            mode: "on",
+            temp: 60,
+            restore_temp: 52,
+          }),
+        },
+      ];
+
+      const mockHass = {
+        language: "en",
+        locale: { language: "en" },
+        config: { unit_system: { temperature: "°C" } },
+        states: {
+          "climate.living_room": {
+            entity_id: "climate.living_room",
+            state: "heat",
+            attributes: {
+              friendly_name: "Living Room",
+              current_temperature: 19.6,
+              temperature: 19.0,
+              schedule: week([
+                { time_of_day: "06:50", heat_setpoint: 19.0 },
+                { time_of_day: "08:00", heat_setpoint: 18.5 },
+                { time_of_day: "22:30", heat_setpoint: 19.0 },
+              ]),
+            },
+          },
+          "climate.bedroom": {
+            entity_id: "climate.bedroom",
+            state: "heat",
+            attributes: {
+              friendly_name: "Bedroom",
+              current_temperature: 17.8,
+              temperature: 17.5,
+              schedule: week([
+                { time_of_day: "07:00", heat_setpoint: 19.0 },
+                { time_of_day: "21:30", heat_setpoint: 16.5 },
+              ]),
+            },
+          },
+          "water_heater.stored_hw": {
+            entity_id: "water_heater.stored_hw",
+            state: "auto",
+            attributes: {
+              friendly_name: "Hot Water",
+              current_temperature: 53.5,
+              schedule: week([
+                { time_of_day: "07:30", enabled: true },
+                { time_of_day: "08:00", enabled: false },
+                { time_of_day: "19:30", enabled: true },
+                { time_of_day: "20:20", enabled: false },
+              ]),
+            },
+          },
+          "calendar.evohome_schedules": {
+            entity_id: "calendar.evohome_schedules",
+            state: "off",
+            last_updated: new Date().toISOString(),
+            attributes: {},
+          },
+          "automation.ramses_calendar_overlay_runner": {
+            entity_id: "automation.ramses_calendar_overlay_runner",
+            state: "on",
+            attributes: {},
+          },
+        },
+        callService: async (domain, service, data) => {
+          console.log("callService", domain, service, data);
+        },
+        callWS: async (msg) => {
+          console.log("callWS", msg);
+          if (msg.type === "calendar/event/create") {
+            mockEvents.push({
+              uid: `mock-${Date.now()}`,
+              summary: msg.event.summary,
+              description: msg.event.description,
+              start: { dateTime: msg.event.dtstart },
+              end: { dateTime: msg.event.dtend },
+              rrule: msg.event.rrule || null,
+            });
+          }
+          if (msg.type === "calendar/event/delete") {
+            const idx = mockEvents.findIndex((e) => e.uid === msg.uid);
+            if (idx >= 0) mockEvents.splice(idx, 1);
+          }
+          return {};
+        },
+        callApi: async () => [...mockEvents],
+      };
+
+      const card = document.getElementById("card");
+      card.setConfig({
+        entities: ["climate.living_room", "climate.bedroom", "water_heater.stored_hw"],
+        calendar_entity: "calendar.evohome_schedules",
+        runner_entity: "automation.ramses_calendar_overlay_runner",
+      });
+      card.hass = mockHass;
+    </script>
+  </body>
+</html>

@@ -1,0 +1,137 @@
+blueprint:
+  name: RAMSES Calendar Overlay Runner
+  description: >
+    Executes heating (climate.*) and hot water (water_heater.*) overlay events
+    created by ramses-schedule-card in a Home Assistant Local Calendar.
+    Uses Evohome temporary_override with an explicit `until` timestamp so the
+    controller automatically reverts even if Home Assistant is offline at event
+    end, and guards against overlapping events on the same zone.
+  domain: automation
+  source_url: https://github.com/scubadam/ramses-schedule-card/blob/main/blueprints/automation/ramses_calendar_overlay_runner.yaml
+  input:
+    calendar_entity:
+      name: Schedule Calendar
+      description: Local Calendar entity used by ramses-schedule-card (e.g. calendar.evohome_schedules).
+      selector:
+        entity:
+          domain: calendar
+
+mode: parallel
+max: 20
+
+triggers:
+  - trigger: calendar
+    entity_id: !input calendar_entity
+    event: start
+    id: start
+  - trigger: calendar
+    entity_id: !input calendar_entity
+    event: end
+    id: end
+
+actions:
+  - variables:
+      cal_entity: !input calendar_entity
+      payload: "{{ trigger.calendar_event.description | default('{}') | from_json({}) }}"
+      target_entity: "{{ payload.get('entity', '') if payload is mapping else '' }}"
+      is_dhw: "{{ target_entity.startswith('water_heater.') }}"
+      end_local: >-
+        {% set dt = as_datetime(trigger.calendar_event.end) %}
+        {{ as_local(dt).strftime('%Y-%m-%d %H:%M:%S') if dt is not none else '' }}
+  - condition: template
+    value_template: "{{ target_entity != '' }}"
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: start
+          - condition: template
+            value_template: "{{ is_dhw }}"
+        sequence:
+          - if:
+              - condition: template
+                value_template: "{{ payload.get('temp') is not none and payload.get('mode', 'on') != 'off' }}"
+            then:
+              - action: ramses_cc.set_dhw_params
+                target:
+                  entity_id: "{{ target_entity }}"
+                data:
+                  setpoint: "{{ payload.temp | float }}"
+          - if:
+              - condition: template
+                value_template: "{{ payload.get('mode') in ['on', 'off', 'boost'] and end_local != '' }}"
+            then:
+              - action: ramses_cc.set_dhw_mode
+                target:
+                  entity_id: "{{ target_entity }}"
+                data:
+                  mode: temporary_override
+                  active: "{{ payload.mode != 'off' }}"
+                  until: "{{ end_local }}"
+      - conditions:
+          - condition: trigger
+            id: start
+          - condition: template
+            value_template: "{{ not is_dhw }}"
+        sequence:
+          - if:
+              - condition: template
+                value_template: "{{ payload.get('temp') is not none and end_local != '' }}"
+            then:
+              - action: ramses_cc.set_zone_mode
+                target:
+                  entity_id: "{{ target_entity }}"
+                data:
+                  mode: temporary_override
+                  setpoint: "{{ payload.temp | float }}"
+                  until: "{{ end_local }}"
+      - conditions:
+          - condition: trigger
+            id: end
+        sequence:
+          - action: calendar.get_events
+            target:
+              entity_id: "{{ cal_entity }}"
+            data:
+              start_date_time: "{{ (now() + timedelta(seconds=5)).isoformat() }}"
+              duration:
+                minutes: 1
+            response_variable: active_cal
+          - variables:
+              has_overlapping_event: >-
+                {% set evs = active_cal.get(cal_entity, {}).get('events', []) %}
+                {% set ns = namespace(found=false) %}
+                {% for ev in evs %}
+                  {% set p = ev.get('description', '{}') | from_json({}) %}
+                  {% if p is mapping and p.get('entity') == target_entity %}
+                    {% set ns.found = true %}
+                  {% endif %}
+                {% endfor %}
+                {{ ns.found }}
+          - if:
+              - condition: template
+                value_template: "{{ not has_overlapping_event }}"
+            then:
+              - choose:
+                  - conditions:
+                      - condition: template
+                        value_template: "{{ is_dhw }}"
+                    sequence:
+                      - if:
+                          - condition: template
+                            value_template: "{{ payload.get('restore_temp') is not none }}"
+                        then:
+                          - action: ramses_cc.set_dhw_params
+                            target:
+                              entity_id: "{{ target_entity }}"
+                            data:
+                              setpoint: "{{ payload.restore_temp | float }}"
+                      - action: ramses_cc.reset_dhw_mode
+                        target:
+                          entity_id: "{{ target_entity }}"
+                  - conditions:
+                      - condition: template
+                        value_template: "{{ not is_dhw }}"
+                    sequence:
+                      - action: ramses_cc.reset_zone_mode
+                        target:
+                          entity_id: "{{ target_entity }}"
