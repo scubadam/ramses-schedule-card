@@ -98,6 +98,7 @@ runner_entity: automation.ramses_calendar_overlay_runner
 | `time_step` | `number` | `10` | Switchpoint time snap in minutes (Evohome uses 10-minute increments). |
 | `max_switchpoints` | `number` | `6` | Maximum switchpoints per day in Evohome Sync mode. |
 | `min_temp` / `max_temp` / `temp_step` | `number` | From entity attributes | Optional setpoint limits and stepper increment (`°C`). |
+| `rf_retries` | `number` | `2` | Automatic retries (with 2s backoff) on transient `ramses_cc` RF fragment/timeout errors. Set `0` to disable. |
 
 ### Companion Card: Quick Boost (`custom:ramses-boost-card`)
 

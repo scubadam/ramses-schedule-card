@@ -26,8 +26,9 @@ export const I18N = {
     on: "ON", off: "OFF", noSchedule: "No schedule loaded from controller yet.",
     loadNow: "Load from Evohome", unsaved: "{n} day(s) modified — not yet saved to Evohome",
     savedOk: "Saved to Evohome controller", pulledOk: "Loaded latest schedule from Evohome",
-    pullRetrying: "RF busy — retrying ({n}/{max})...",
-    pullRfFailed: "Failed after {n} attempts (RF busy/dropped). Tap ↻ to retry. ({err})",
+    pullQueued: "Waiting for another RF request...",
+    pullRetrying: "Evohome RF busy — retrying ({n}/{max})...",
+    pullRfFailed: "Evohome RF timed out / dropped packets after {n} attempt(s). Tap ↻ to retry. ({err})",
     overlayAdded: "Added HA schedule overlay", overlayUpdated: "Updated HA schedule overlay",
     overlayRemoved: "Removed HA schedule overlay",
     controllerOverlay: "Evohome controller:", draftTimeline: "Draft:",
@@ -66,8 +67,9 @@ export const I18N = {
     on: "AAN", off: "UIT", noSchedule: "Nog geen schema geladen van de regelaar.",
     loadNow: "Laden van Evohome", unsaved: "{n} dag(en) gewijzigd — nog niet opgeslagen",
     savedOk: "Opgeslagen op Evohome-regelaar", pulledOk: "Laatste schema geladen van Evohome",
-    pullRetrying: "RF bezet — opnieuw proberen ({n}/{max})...",
-    pullRfFailed: "Mislukt na {n} pogingen (RF-storing). Tik op ↻ om opnieuw te proberen. ({err})",
+    pullQueued: "Wachten op een ander RF-verzoek...",
+    pullRetrying: "Evohome RF bezet — opnieuw proberen ({n}/{max})...",
+    pullRfFailed: "Evohome RF-time-out/pakketverlies na {n} poging(en). Tik op ↻ om opnieuw te proberen. ({err})",
     overlayAdded: "HA-overlay toegevoegd", overlayUpdated: "HA-overlay bijgewerkt",
     overlayRemoved: "HA-overlay verwijderd",
     controllerOverlay: "Evohome-regelaar:", draftTimeline: "Concept:",
@@ -106,8 +108,9 @@ export const I18N = {
     on: "EIN", off: "AUS", noSchedule: "Noch kein Zeitplan vom Regler geladen.",
     loadNow: "Von Evohome laden", unsaved: "{n} Tag(e) geändert — noch nicht gespeichert",
     savedOk: "Auf Evohome-Regler gespeichert", pulledOk: "Aktueller Zeitplan von Evohome geladen",
-    pullRetrying: "Funk beschäftigt — erneuter Versuch ({n}/{max})...",
-    pullRfFailed: "Nach {n} Versuchen fehlgeschlagen (Funkstörung). Tippe ↻ zum Wiederholen. ({err})",
+    pullQueued: "Warte auf eine andere Funkanfrage...",
+    pullRetrying: "Evohome-Funk beschäftigt — erneuter Versuch ({n}/{max})...",
+    pullRfFailed: "Evohome-Funk-Timeout/Paketverlust nach {n} Versuch(en). Tippe ↻ zum Wiederholen. ({err})",
     overlayAdded: "HA-Overlay hinzugefügt", overlayUpdated: "HA-Overlay aktualisiert",
     overlayRemoved: "HA-Overlay entfernt",
     controllerOverlay: "Evohome-Regler:", draftTimeline: "Entwurf:",
@@ -146,8 +149,9 @@ export const I18N = {
     on: "ON", off: "OFF", noSchedule: "Aucun programme chargé depuis le contrôleur.",
     loadNow: "Charger depuis Evohome", unsaved: "{n} jour(s) modifié(s) — non enregistré",
     savedOk: "Enregistré sur le contrôleur Evohome", pulledOk: "Programme chargé depuis Evohome",
-    pullRetrying: "RF occupé — nouvelle tentative ({n}/{max})...",
-    pullRfFailed: "Échec après {n} tentatives (RF occupé). Appuyez sur ↻ pour réessayer. ({err})",
+    pullQueued: "En attente d'une autre requête RF...",
+    pullRetrying: "RF Evohome occupé — nouvelle tentative ({n}/{max})...",
+    pullRfFailed: "Expiration/perte RF Evohome après {n} tentative(s). Appuyez sur ↻ pour réessayer. ({err})",
     overlayAdded: "Surcouche HA ajoutée", overlayUpdated: "Surcouche HA mise à jour",
     overlayRemoved: "Surcouche HA supprimée",
     controllerOverlay: "Contrôleur Evohome :", draftTimeline: "Brouillon :",
@@ -199,7 +203,7 @@ export function _resetRfQueueForTest() {
   _lastRfFinishedAt = 0;
 }
 
-export function enqueueRfTask(fn, cooldownMs = RF_DEFAULTS.cooldownMs) {
+export function enqueueRfTask(fn, cooldownMs = RF_DEFAULTS.cooldownMs, onQueued = null) {
   const needsCooldown = _lastRfFinishedAt > 0 && cooldownMs > 0 && Date.now() - _lastRfFinishedAt < cooldownMs;
   const execute = () => {
     let resultPromise;
@@ -219,6 +223,7 @@ export function enqueueRfTask(fn, cooldownMs = RF_DEFAULTS.cooldownMs) {
     _rfQueueTail = next.catch(() => {});
     return next;
   }
+  if (typeof onQueued === "function") onQueued();
   _rfPendingCount += 1;
   const runQueued = async () => {
     const elapsed = Date.now() - _lastRfFinishedAt;
@@ -237,9 +242,10 @@ export async function callRfWithRetry(fn, opts = {}) {
   const retryDelayMs = Math.max(0, Number(opts.retryDelayMs ?? RF_DEFAULTS.retryDelayMs));
   const cooldownMs = Math.max(0, Number(opts.cooldownMs ?? RF_DEFAULTS.cooldownMs));
   const onRetry = typeof opts.onRetry === "function" ? opts.onRetry : null;
+  const onQueued = typeof opts.onQueued === "function" ? opts.onQueued : null;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      return await enqueueRfTask(fn, cooldownMs);
+      return await enqueueRfTask(fn, cooldownMs, attempt === 1 ? onQueued : null);
     } catch (err) {
       if (attempt >= maxAttempts || !isTransientRfError(err)) throw err;
       if (onRetry) onRetry(attempt + 1, maxAttempts, err);
@@ -492,13 +498,18 @@ export class RamsesScheduleCard extends HTMLElement {
   _dirtyDayCount() { let c = 0; for (let i = 0; i < 7; i++) if (this._isDayDirty(i)) c++; return c; }
   _hasUnsavedChanges() { return this._dirtyDayCount() > 0; }
   _setStatus(type, text) { this._statusMsg = { type, text }; if (this._statusTimer) clearTimeout(this._statusTimer); this._statusTimer = setTimeout(() => { this._statusMsg = null; this._render(); }, 6000); this._render(); }
+  _rfMaxAttempts() {
+    if (this._rfConfig?.maxAttempts != null) return Math.max(1, Number(this._rfConfig.maxAttempts));
+    if (this._config?.rf_retries != null) return Math.max(1, Number(this._config.rf_retries) + 1);
+    return RF_DEFAULTS.maxAttempts;
+  }
   async _pullFromController() {
     if (!this._hass || this._busy) return;
     const targetEntity = this._activeEntity;
     const service = this._isDhw() ? "get_dhw_schedule" : "get_zone_schedule";
     const seq = (this._pullSeq || 0) + 1;
     this._pullSeq = seq;
-    const maxAttempts = this._rfConfig?.maxAttempts ?? RF_DEFAULTS.maxAttempts;
+    const maxAttempts = this._rfMaxAttempts();
     const retryDelayMs = this._rfConfig?.retryDelayMs ?? RF_DEFAULTS.retryDelayMs;
     const cooldownMs = this._rfConfig?.cooldownMs ?? RF_DEFAULTS.cooldownMs;
     const postPullDelayMs = this._rfConfig?.postPullDelayMs ?? RF_DEFAULTS.postPullDelayMs;
@@ -511,6 +522,9 @@ export class RamsesScheduleCard extends HTMLElement {
           maxAttempts,
           retryDelayMs,
           cooldownMs,
+          onQueued: () => {
+            if (!isStale()) this._setStatus("ok", this._t("pullQueued"));
+          },
           onRetry: (nextAttempt, total) => {
             if (!isStale()) this._setStatus("ok", this._t("pullRetrying", { n: nextAttempt, max: total }));
           },
@@ -535,7 +549,7 @@ export class RamsesScheduleCard extends HTMLElement {
     if (!this._hass || !this._draftSchedule || this._busy) return;
     const targetEntity = this._activeEntity;
     const service = this._isDhw() ? "set_dhw_schedule" : "set_zone_schedule";
-    const maxAttempts = this._rfConfig?.maxAttempts ?? RF_DEFAULTS.maxAttempts;
+    const maxAttempts = this._rfMaxAttempts();
     const retryDelayMs = this._rfConfig?.retryDelayMs ?? RF_DEFAULTS.retryDelayMs;
     const cooldownMs = this._rfConfig?.cooldownMs ?? RF_DEFAULTS.cooldownMs;
     this._busy = "save"; this._render();
@@ -551,6 +565,9 @@ export class RamsesScheduleCard extends HTMLElement {
           maxAttempts,
           retryDelayMs,
           cooldownMs,
+          onQueued: () => {
+            if (this._activeEntity === targetEntity) this._setStatus("ok", this._t("pullQueued"));
+          },
           onRetry: (nextAttempt, total) => {
             if (this._activeEntity === targetEntity) this._setStatus("ok", this._t("pullRetrying", { n: nextAttempt, max: total }));
           },

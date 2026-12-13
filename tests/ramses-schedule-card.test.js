@@ -291,8 +291,26 @@ describe("RamsesScheduleCard component integration", () => {
     expect(hass.callService).toHaveBeenCalledTimes(3);
     expect(card._busy).toBeNull();
     expect(card._statusMsg.type).toBe("err");
-    expect(card._statusMsg.text).toContain("3 attempts");
+    expect(card._statusMsg.text).toContain("3 attempt(s)");
     expect(card._statusMsg.text).toContain("Exceeded max fragment fetch attempts for zone 02");
+  });
+
+  it("respects rf_retries: 0 to disable automatic retries", async () => {
+    const card = new RamsesScheduleCard();
+    document.body.appendChild(card);
+    card.setConfig({ entity: "climate.living_room", rf_retries: 0 });
+    card._rfConfig = { retryDelayMs: 5, cooldownMs: 0, postPullDelayMs: 0 };
+    const hass = makeMockHass();
+    hass.callService.mockRejectedValue(
+      new Error("Failed to get zone schedule: Exceeded max fragment fetch attempts for zone 02")
+    );
+    card.hass = hass;
+
+    await card._pullFromController();
+
+    expect(hass.callService).toHaveBeenCalledTimes(1);
+    expect(card._statusMsg.type).toBe("err");
+    expect(card._statusMsg.text).toContain("1 attempt(s)");
   });
 
   it("does not retry non-RF errors (e.g. missing service)", async () => {
@@ -342,8 +360,12 @@ describe("RamsesScheduleCard component integration", () => {
     const p1 = card1._pullFromController();
     const p2 = card2._pullFromController();
 
-    // Second card must wait while first card's RF pull is still in flight
+    // Second card must wait while first card's RF pull is still in flight and show queued status
     expect(events).toEqual(["start:climate.living_room"]);
+    expect(card2._statusMsg).toEqual({
+      type: "ok",
+      text: I18N.en.pullQueued,
+    });
 
     releaseFirst();
     await Promise.all([p1, p2]);
@@ -354,6 +376,10 @@ describe("RamsesScheduleCard component integration", () => {
       "start:climate.bedroom",
       "end:climate.bedroom",
     ]);
+    expect(card2._statusMsg).toEqual({
+      type: "ok",
+      text: I18N.en.pulledOk,
+    });
   });
 
   it("ignores stale pull completion when user switches zones mid-pull", async () => {
