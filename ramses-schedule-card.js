@@ -1,5 +1,5 @@
 /**
- * RAMSES Schedule Card (ramses-schedule-card) v0.3.1
+ * RAMSES Schedule Card (ramses-schedule-card) v0.4.2
  * Generic, zero-dependency Home Assistant Lovelace card for Honeywell Evohome /
  * RAMSES-II controllers via `ramses_cc`:
  * - Single-zone (`entity:`) or Multi-zone (`entities: [...]`) support
@@ -10,7 +10,7 @@
  * - Multi-language i18n (en, nl, de, fr) & automatic °C / °F conversion.
  */
 
-export const CARD_VERSION = "0.4.0";
+export const CARD_VERSION = "0.4.2";
 const RRULE_DAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
 
 export const I18N = {
@@ -26,6 +26,9 @@ export const I18N = {
     on: "ON", off: "OFF", noSchedule: "No schedule loaded from controller yet.",
     loadNow: "Load from Evohome", unsaved: "{n} day(s) modified — not yet saved to Evohome",
     savedOk: "Saved to Evohome controller", pulledOk: "Loaded latest schedule from Evohome",
+    pullQueued: "Waiting for another RF request...",
+    pullRetrying: "Evohome RF busy — retrying ({n}/{max})...",
+    pullRfFailed: "Evohome RF timed out / dropped packets after {n} attempt(s). Tap ↻ to retry. ({err})",
     overlayAdded: "Added HA schedule overlay", overlayUpdated: "Updated HA schedule overlay",
     overlayRemoved: "Removed HA schedule overlay",
     controllerOverlay: "Evohome controller:", draftTimeline: "Draft:",
@@ -64,6 +67,9 @@ export const I18N = {
     on: "AAN", off: "UIT", noSchedule: "Nog geen schema geladen van de regelaar.",
     loadNow: "Laden van Evohome", unsaved: "{n} dag(en) gewijzigd — nog niet opgeslagen",
     savedOk: "Opgeslagen op Evohome-regelaar", pulledOk: "Laatste schema geladen van Evohome",
+    pullQueued: "Wachten op een ander RF-verzoek...",
+    pullRetrying: "Evohome RF bezet — opnieuw proberen ({n}/{max})...",
+    pullRfFailed: "Evohome RF-time-out/pakketverlies na {n} poging(en). Tik op ↻ om opnieuw te proberen. ({err})",
     overlayAdded: "HA-overlay toegevoegd", overlayUpdated: "HA-overlay bijgewerkt",
     overlayRemoved: "HA-overlay verwijderd",
     controllerOverlay: "Evohome-regelaar:", draftTimeline: "Concept:",
@@ -102,6 +108,9 @@ export const I18N = {
     on: "EIN", off: "AUS", noSchedule: "Noch kein Zeitplan vom Regler geladen.",
     loadNow: "Von Evohome laden", unsaved: "{n} Tag(e) geändert — noch nicht gespeichert",
     savedOk: "Auf Evohome-Regler gespeichert", pulledOk: "Aktueller Zeitplan von Evohome geladen",
+    pullQueued: "Warte auf eine andere Funkanfrage...",
+    pullRetrying: "Evohome-Funk beschäftigt — erneuter Versuch ({n}/{max})...",
+    pullRfFailed: "Evohome-Funk-Timeout/Paketverlust nach {n} Versuch(en). Tippe ↻ zum Wiederholen. ({err})",
     overlayAdded: "HA-Overlay hinzugefügt", overlayUpdated: "HA-Overlay aktualisiert",
     overlayRemoved: "HA-Overlay entfernt",
     controllerOverlay: "Evohome-Regler:", draftTimeline: "Entwurf:",
@@ -140,6 +149,9 @@ export const I18N = {
     on: "ON", off: "OFF", noSchedule: "Aucun programme chargé depuis le contrôleur.",
     loadNow: "Charger depuis Evohome", unsaved: "{n} jour(s) modifié(s) — non enregistré",
     savedOk: "Enregistré sur le contrôleur Evohome", pulledOk: "Programme chargé depuis Evohome",
+    pullQueued: "En attente d'une autre requête RF...",
+    pullRetrying: "RF Evohome occupé — nouvelle tentative ({n}/{max})...",
+    pullRfFailed: "Expiration/perte RF Evohome après {n} tentative(s). Appuyez sur ↻ pour réessayer. ({err})",
     overlayAdded: "Surcouche HA ajoutée", overlayUpdated: "Surcouche HA mise à jour",
     overlayRemoved: "Surcouche HA supprimée",
     controllerOverlay: "Contrôleur Evohome :", draftTimeline: "Brouillon :",
@@ -167,6 +179,80 @@ export const I18N = {
     followingSchedule: "Suit le programme", boostedOk: "Boosté pour {dur}", resumedOk: "Programme Evohome repris",
   },
 };
+
+export const RF_DEFAULTS = {
+  maxAttempts: 3,
+  retryDelayMs: 2000,
+  cooldownMs: 750,
+  postPullDelayMs: 600,
+};
+
+const TRANSIENT_RF_RE = /fragment|timeout|timed out|exceeded max|failed to (get|set|reset) (zone|dhw) (schedule|mode|params)|protocol|busy|retry/i;
+
+export function isTransientRfError(err) {
+  return TRANSIENT_RF_RE.test(String(err?.message || err || ""));
+}
+
+let _rfPendingCount = 0;
+let _rfQueueTail = Promise.resolve();
+let _lastRfFinishedAt = 0;
+
+export function _resetRfQueueForTest() {
+  _rfPendingCount = 0;
+  _rfQueueTail = Promise.resolve();
+  _lastRfFinishedAt = 0;
+}
+
+export function enqueueRfTask(fn, cooldownMs = RF_DEFAULTS.cooldownMs, onQueued = null) {
+  const needsCooldown = _lastRfFinishedAt > 0 && cooldownMs > 0 && Date.now() - _lastRfFinishedAt < cooldownMs;
+  const execute = () => {
+    let resultPromise;
+    try {
+      resultPromise = Promise.resolve(fn());
+    } catch (err) {
+      resultPromise = Promise.reject(err);
+    }
+    return resultPromise.finally(() => {
+      _rfPendingCount = Math.max(0, _rfPendingCount - 1);
+      _lastRfFinishedAt = Date.now();
+    });
+  };
+  if (_rfPendingCount === 0 && !needsCooldown) {
+    _rfPendingCount += 1;
+    const next = execute();
+    _rfQueueTail = next.catch(() => {});
+    return next;
+  }
+  if (typeof onQueued === "function") onQueued();
+  _rfPendingCount += 1;
+  const runQueued = async () => {
+    const elapsed = Date.now() - _lastRfFinishedAt;
+    if (_lastRfFinishedAt > 0 && cooldownMs > 0 && elapsed < cooldownMs) {
+      await new Promise((r) => setTimeout(r, cooldownMs - elapsed));
+    }
+    return execute();
+  };
+  const next = _rfQueueTail.then(runQueued, runQueued);
+  _rfQueueTail = next.catch(() => {});
+  return next;
+}
+
+export async function callRfWithRetry(fn, opts = {}) {
+  const maxAttempts = Math.max(1, Number(opts.maxAttempts ?? RF_DEFAULTS.maxAttempts));
+  const retryDelayMs = Math.max(0, Number(opts.retryDelayMs ?? RF_DEFAULTS.retryDelayMs));
+  const cooldownMs = Math.max(0, Number(opts.cooldownMs ?? RF_DEFAULTS.cooldownMs));
+  const onRetry = typeof opts.onRetry === "function" ? opts.onRetry : null;
+  const onQueued = typeof opts.onQueued === "function" ? opts.onQueued : null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await enqueueRfTask(fn, cooldownMs, attempt === 1 ? onQueued : null);
+    } catch (err) {
+      if (attempt >= maxAttempts || !isTransientRfError(err)) throw err;
+      if (onRetry) onRetry(attempt + 1, maxAttempts, err);
+      if (retryDelayMs > 0) await new Promise((r) => setTimeout(r, retryDelayMs));
+    }
+  }
+}
 
 export function timeToMinutes(t) {
   const p = String(t || "00:00").split(":").map(Number);
@@ -314,6 +400,8 @@ export class RamsesScheduleCard extends HTMLElement {
   }
   _selectZone(entityId) {
     if (entityId === this._activeEntity) return;
+    this._pullSeq = (this._pullSeq || 0) + 1;
+    this._busy = null;
     this._activeEntity = entityId;
     this._config.entity = entityId;
     this._controllerSchedule = null;
@@ -410,21 +498,60 @@ export class RamsesScheduleCard extends HTMLElement {
   _dirtyDayCount() { let c = 0; for (let i = 0; i < 7; i++) if (this._isDayDirty(i)) c++; return c; }
   _hasUnsavedChanges() { return this._dirtyDayCount() > 0; }
   _setStatus(type, text) { this._statusMsg = { type, text }; if (this._statusTimer) clearTimeout(this._statusTimer); this._statusTimer = setTimeout(() => { this._statusMsg = null; this._render(); }, 6000); this._render(); }
+  _rfMaxAttempts() {
+    if (this._rfConfig?.maxAttempts != null) return Math.max(1, Number(this._rfConfig.maxAttempts));
+    if (this._config?.rf_retries != null) return Math.max(1, Number(this._config.rf_retries) + 1);
+    return RF_DEFAULTS.maxAttempts;
+  }
   async _pullFromController() {
     if (!this._hass || this._busy) return;
+    const targetEntity = this._activeEntity;
+    const service = this._isDhw() ? "get_dhw_schedule" : "get_zone_schedule";
+    const seq = (this._pullSeq || 0) + 1;
+    this._pullSeq = seq;
+    const maxAttempts = this._rfMaxAttempts();
+    const retryDelayMs = this._rfConfig?.retryDelayMs ?? RF_DEFAULTS.retryDelayMs;
+    const cooldownMs = this._rfConfig?.cooldownMs ?? RF_DEFAULTS.cooldownMs;
+    const postPullDelayMs = this._rfConfig?.postPullDelayMs ?? RF_DEFAULTS.postPullDelayMs;
+    const isStale = () => this._pullSeq !== seq || this._activeEntity !== targetEntity;
     this._busy = "pull"; this._render();
     try {
-      await this._hass.callService("ramses_cc", this._isDhw() ? "get_dhw_schedule" : "get_zone_schedule", { entity_id: this._activeEntity });
+      await callRfWithRetry(
+        () => this._hass.callService("ramses_cc", service, { entity_id: targetEntity }),
+        {
+          maxAttempts,
+          retryDelayMs,
+          cooldownMs,
+          onQueued: () => {
+            if (!isStale()) this._setStatus("ok", this._t("pullQueued"));
+          },
+          onRetry: (nextAttempt, total) => {
+            if (!isStale()) this._setStatus("ok", this._t("pullRetrying", { n: nextAttempt, max: total }));
+          },
+        }
+      );
+      if (isStale()) return;
       this._fetchCalendarEvents();
-      setTimeout(() => {
-        const s = this._getStateObj();
-        if (s?.attributes?.schedule) { this._controllerSchedule = this._normalizeSchedule(s.attributes.schedule); this._draftSchedule = cloneSchedule(this._controllerSchedule); this._lastEntityScheduleJson = JSON.stringify(s.attributes.schedule); }
-        this._busy = null; this._setStatus("ok", this._t("pulledOk"));
-      }, 600);
-    } catch (err) { this._busy = null; this._setStatus("err", err?.message || String(err)); }
+      if (postPullDelayMs > 0) await new Promise((r) => setTimeout(r, postPullDelayMs));
+      if (isStale()) return;
+      const s = this._getStateObj();
+      if (s?.attributes?.schedule) { this._controllerSchedule = this._normalizeSchedule(s.attributes.schedule); this._draftSchedule = cloneSchedule(this._controllerSchedule); this._lastEntityScheduleJson = JSON.stringify(s.attributes.schedule); }
+      this._busy = null; this._setStatus("ok", this._t("pulledOk"));
+    } catch (err) {
+      if (isStale()) return;
+      this._busy = null;
+      const rawMsg = err?.message || String(err);
+      const msg = isTransientRfError(err) ? this._t("pullRfFailed", { n: maxAttempts, err: rawMsg }) : rawMsg;
+      this._setStatus("err", msg);
+    }
   }
   async _saveToController() {
     if (!this._hass || !this._draftSchedule || this._busy) return;
+    const targetEntity = this._activeEntity;
+    const service = this._isDhw() ? "set_dhw_schedule" : "set_zone_schedule";
+    const maxAttempts = this._rfMaxAttempts();
+    const retryDelayMs = this._rfConfig?.retryDelayMs ?? RF_DEFAULTS.retryDelayMs;
+    const cooldownMs = this._rfConfig?.cooldownMs ?? RF_DEFAULTS.cooldownMs;
     this._busy = "save"; this._render();
     try {
       const cleaned = this._draftSchedule.map((day) => ({
@@ -432,10 +559,32 @@ export class RamsesScheduleCard extends HTMLElement {
         switchpoints: [...day.switchpoints].sort((a, b) => timeToMinutes(a.time_of_day) - timeToMinutes(b.time_of_day)).map((sp) =>
           this._isDhw() ? { time_of_day: sp.time_of_day, enabled: Boolean(sp.enabled) } : { time_of_day: sp.time_of_day, heat_setpoint: Number(sp.heat_setpoint) }),
       }));
-      await this._hass.callService("ramses_cc", this._isDhw() ? "set_dhw_schedule" : "set_zone_schedule", { entity_id: this._activeEntity, schedule: cleaned });
-      this._controllerSchedule = cloneSchedule(cleaned); this._draftSchedule = cloneSchedule(cleaned); this._lastEntityScheduleJson = JSON.stringify(cleaned);
-      this._busy = null; this._setStatus("ok", this._t("savedOk"));
-    } catch (err) { this._busy = null; this._setStatus("err", err?.message || String(err)); }
+      await callRfWithRetry(
+        () => this._hass.callService("ramses_cc", service, { entity_id: targetEntity, schedule: cleaned }),
+        {
+          maxAttempts,
+          retryDelayMs,
+          cooldownMs,
+          onQueued: () => {
+            if (this._activeEntity === targetEntity) this._setStatus("ok", this._t("pullQueued"));
+          },
+          onRetry: (nextAttempt, total) => {
+            if (this._activeEntity === targetEntity) this._setStatus("ok", this._t("pullRetrying", { n: nextAttempt, max: total }));
+          },
+        }
+      );
+      if (this._activeEntity === targetEntity) {
+        this._controllerSchedule = cloneSchedule(cleaned); this._draftSchedule = cloneSchedule(cleaned); this._lastEntityScheduleJson = JSON.stringify(cleaned);
+        this._busy = null; this._setStatus("ok", this._t("savedOk"));
+      }
+    } catch (err) {
+      if (this._activeEntity === targetEntity) {
+        this._busy = null;
+        const rawMsg = err?.message || String(err);
+        const msg = isTransientRfError(err) ? this._t("pullRfFailed", { n: maxAttempts, err: rawMsg }) : rawMsg;
+        this._setStatus("err", msg);
+      }
+    }
   }
   _discardChanges() { if (!this._controllerSchedule) return; this._draftSchedule = cloneSchedule(this._controllerSchedule); this._showCopy = false; this._render(); }
   _updateSwitchpointTime(idx, newTimeStr) {
@@ -915,44 +1064,108 @@ export class RamsesBoostCard extends HTMLElement {
   _setStatus(type, text) { this._statusMsg = { type, text }; if (this._statusTimer) clearTimeout(this._statusTimer); this._statusTimer = setTimeout(() => { this._statusMsg = null; this._render(); }, 5000); this._render(); }
   _selectZone(entityId) {
     if (entityId === this._activeEntity) return;
+    this._actionSeq = (this._actionSeq || 0) + 1;
+    this._busy = false;
     this._activeEntity = entityId;
     this._config.entity = entityId;
     this._render();
   }
+  _rfMaxAttempts() {
+    if (this._rfConfig?.maxAttempts != null) return Math.max(1, Number(this._rfConfig.maxAttempts));
+    if (this._config?.rf_retries != null) return Math.max(1, Number(this._config.rf_retries) + 1);
+    return RF_DEFAULTS.maxAttempts;
+  }
   async _triggerBoost(mins) {
     if (!this._hass || this._busy) return;
+    const targetEntity = this._activeEntity;
+    const isDhw = this._isDhw();
+    const boostTempC = Number(this._boostTempC);
+    const seq = (this._actionSeq || 0) + 1;
+    this._actionSeq = seq;
+    const maxAttempts = this._rfMaxAttempts();
+    const retryDelayMs = this._rfConfig?.retryDelayMs ?? RF_DEFAULTS.retryDelayMs;
+    const cooldownMs = this._rfConfig?.cooldownMs ?? 0;
+    const isStale = () => this._actionSeq !== seq || this._activeEntity !== targetEntity;
+    const rfOpts = {
+      maxAttempts,
+      retryDelayMs,
+      cooldownMs,
+      onQueued: () => { if (!isStale()) this._setStatus("ok", this._t("pullQueued")); },
+      onRetry: (nextAttempt, total) => { if (!isStale()) this._setStatus("ok", this._t("pullRetrying", { n: nextAttempt, max: total })); },
+    };
     this._busy = true; this._render();
     try {
-      if (this._isDhw()) {
+      if (isDhw) {
         if (this._config.boost_temp != null && this._config.show_dhw_temp) {
-          await this._hass.callService("ramses_cc", "set_dhw_params", { entity_id: this._activeEntity, setpoint: Number(this._boostTempC) });
+          await callRfWithRetry(
+            () => this._hass.callService("ramses_cc", "set_dhw_params", { entity_id: targetEntity, setpoint: boostTempC }),
+            rfOpts
+          );
+          if (isStale()) return;
         }
-        await this._hass.callService("ramses_cc", "set_dhw_mode", {
-          entity_id: this._activeEntity,
-          mode: "temporary_override",
-          active: true,
-          duration: { minutes: Number(mins) },
-        });
+        await callRfWithRetry(
+          () => this._hass.callService("ramses_cc", "set_dhw_mode", {
+            entity_id: targetEntity,
+            mode: "temporary_override",
+            active: true,
+            duration: { minutes: Number(mins) },
+          }),
+          rfOpts
+        );
       } else {
-        await this._hass.callService("ramses_cc", "set_zone_mode", {
-          entity_id: this._activeEntity,
-          mode: "temporary_override",
-          setpoint: Number(this._boostTempC),
-          duration: { minutes: Number(mins) },
-        });
+        await callRfWithRetry(
+          () => this._hass.callService("ramses_cc", "set_zone_mode", {
+            entity_id: targetEntity,
+            mode: "temporary_override",
+            setpoint: boostTempC,
+            duration: { minutes: Number(mins) },
+          }),
+          rfOpts
+        );
       }
+      if (isStale()) return;
       this._busy = false;
       this._setStatus("ok", this._t("boostedOk", { dur: formatDurationLabel(mins) }));
-    } catch (err) { this._busy = false; this._setStatus("err", err?.message || String(err)); }
+    } catch (err) {
+      if (isStale()) return;
+      this._busy = false;
+      const rawMsg = err?.message || String(err);
+      const msg = isTransientRfError(err) ? this._t("pullRfFailed", { n: maxAttempts, err: rawMsg }) : rawMsg;
+      this._setStatus("err", msg);
+    }
   }
   async _resumeSchedule() {
     if (!this._hass || this._busy) return;
+    const targetEntity = this._activeEntity;
+    const service = this._isDhw() ? "reset_dhw_mode" : "reset_zone_mode";
+    const seq = (this._actionSeq || 0) + 1;
+    this._actionSeq = seq;
+    const maxAttempts = this._rfMaxAttempts();
+    const retryDelayMs = this._rfConfig?.retryDelayMs ?? RF_DEFAULTS.retryDelayMs;
+    const cooldownMs = this._rfConfig?.cooldownMs ?? 0;
+    const isStale = () => this._actionSeq !== seq || this._activeEntity !== targetEntity;
     this._busy = true; this._render();
     try {
-      await this._hass.callService("ramses_cc", this._isDhw() ? "reset_dhw_mode" : "reset_zone_mode", { entity_id: this._activeEntity });
+      await callRfWithRetry(
+        () => this._hass.callService("ramses_cc", service, { entity_id: targetEntity }),
+        {
+          maxAttempts,
+          retryDelayMs,
+          cooldownMs,
+          onQueued: () => { if (!isStale()) this._setStatus("ok", this._t("pullQueued")); },
+          onRetry: (nextAttempt, total) => { if (!isStale()) this._setStatus("ok", this._t("pullRetrying", { n: nextAttempt, max: total })); },
+        }
+      );
+      if (isStale()) return;
       this._busy = false;
       this._setStatus("ok", this._t("resumedOk"));
-    } catch (err) { this._busy = false; this._setStatus("err", err?.message || String(err)); }
+    } catch (err) {
+      if (isStale()) return;
+      this._busy = false;
+      const rawMsg = err?.message || String(err);
+      const msg = isTransientRfError(err) ? this._t("pullRfFailed", { n: maxAttempts, err: rawMsg }) : rawMsg;
+      this._setStatus("err", msg);
+    }
   }
   _overrideBannerInfo(s) {
     const modeObj = s?.attributes?.mode || s?.attributes?.params?.mode;
