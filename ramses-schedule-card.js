@@ -1,5 +1,5 @@
 /**
- * RAMSES Schedule Card (ramses-schedule-card) v0.3.1
+ * RAMSES Schedule Card (ramses-schedule-card) v0.4.2
  * Generic, zero-dependency Home Assistant Lovelace card for Honeywell Evohome /
  * RAMSES-II controllers via `ramses_cc`:
  * - Single-zone (`entity:`) or Multi-zone (`entities: [...]`) support
@@ -10,7 +10,7 @@
  * - Multi-language i18n (en, nl, de, fr) & automatic °C / °F conversion.
  */
 
-export const CARD_VERSION = "0.4.0";
+export const CARD_VERSION = "0.4.2";
 const RRULE_DAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
 
 export const I18N = {
