@@ -408,6 +408,33 @@ describe("RamsesScheduleCard component integration", () => {
     expect(card._activeEntity).toBe("climate.bedroom");
     expect(card._statusMsg).toBeNull();
   });
+
+  it("retries transient RF errors on schedule save and succeeds", async () => {
+    const card = new RamsesScheduleCard();
+    document.body.appendChild(card);
+    card.setConfig({ entity: "climate.living_room", mode: "sync" });
+    card._rfConfig = { maxAttempts: 3, retryDelayMs: 5, cooldownMs: 0, postPullDelayMs: 0 };
+    const hass = makeMockHass();
+    hass.callService
+      .mockRejectedValueOnce(new Error("Failed to set zone schedule: Exceeded max fragment fetch attempts for zone 02"))
+      .mockResolvedValueOnce({});
+    card.hass = hass;
+
+    card.shadowRoot.querySelector('[data-temp-inc="0"]').click();
+    await card._saveToController();
+
+    expect(hass.callService).toHaveBeenCalledTimes(2);
+    expect(hass.callService).toHaveBeenCalledWith(
+      "ramses_cc",
+      "set_zone_schedule",
+      expect.objectContaining({ entity_id: "climate.living_room" })
+    );
+    expect(card._busy).toBeNull();
+    expect(card._statusMsg).toEqual({
+      type: "ok",
+      text: I18N.en.savedOk,
+    });
+  });
 });
 
 describe("RF retry & serialization helpers", () => {
@@ -461,6 +488,7 @@ describe("RF retry & serialization helpers", () => {
 describe("RamsesBoostCard component integration", () => {
   beforeEach(() => {
     document.body.innerHTML = "";
+    _resetRfQueueForTest();
   });
 
   it("formats duration labels cleanly", () => {
@@ -495,7 +523,7 @@ describe("RamsesBoostCard component integration", () => {
     });
 
     // Wait for busy flag to clear then click Resume Schedule
-    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
     card.shadowRoot.getElementById("b-resume").click();
     expect(hass.callService).toHaveBeenCalledWith("ramses_cc", "reset_zone_mode", {
       entity_id: "climate.living_room",
@@ -525,6 +553,58 @@ describe("RamsesBoostCard component integration", () => {
       mode: "temporary_override",
       active: true,
       duration: { minutes: 60 },
+    });
+  });
+
+  it("retries transient RF errors on boost and queues behind an in-flight schedule pull", async () => {
+    const events = [];
+    let releasePull;
+    const pullGate = new Promise((r) => {
+      releasePull = r;
+    });
+
+    const schedCard = new RamsesScheduleCard();
+    const boostCard = new RamsesBoostCard();
+    document.body.appendChild(schedCard);
+    document.body.appendChild(boostCard);
+    schedCard.setConfig({ entity: "climate.living_room" });
+    boostCard.setConfig({ entity: "climate.living_room", boost_temp: 22.0, durations: [60] });
+    schedCard._rfConfig = { maxAttempts: 2, retryDelayMs: 5, cooldownMs: 0, postPullDelayMs: 0 };
+    boostCard._rfConfig = { maxAttempts: 3, retryDelayMs: 5, cooldownMs: 0 };
+
+    let boostAttempts = 0;
+    const hass = makeMockHass();
+    hass.callService.mockImplementation(async (_domain, service) => {
+      events.push(service);
+      if (service === "get_zone_schedule") {
+        await pullGate;
+        return {};
+      }
+      if (service === "set_zone_mode") {
+        boostAttempts += 1;
+        if (boostAttempts === 1) throw new Error("Failed to set zone mode: ProtocolSendFailed");
+        return {};
+      }
+      return {};
+    });
+    schedCard.hass = hass;
+    boostCard.hass = hass;
+
+    const pullPromise = schedCard._pullFromController();
+    const boostPromise = boostCard._triggerBoost(60);
+
+    // Boost must queue behind the active schedule pull
+    expect(events).toEqual(["get_zone_schedule"]);
+    expect(boostCard._statusMsg).toEqual({ type: "ok", text: I18N.en.pullQueued });
+
+    releasePull();
+    await Promise.all([pullPromise, boostPromise]);
+
+    expect(events).toEqual(["get_zone_schedule", "set_zone_mode", "set_zone_mode"]);
+    expect(boostCard._busy).toBe(false);
+    expect(boostCard._statusMsg).toEqual({
+      type: "ok",
+      text: I18N.en.boostedOk.replace("{dur}", "1h"),
     });
   });
 });

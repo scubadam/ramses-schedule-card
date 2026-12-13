@@ -187,7 +187,7 @@ export const RF_DEFAULTS = {
   postPullDelayMs: 600,
 };
 
-const TRANSIENT_RF_RE = /fragment|timeout|timed out|exceeded max|failed to (get|set) (zone|dhw) schedule|protocol|busy|retry/i;
+const TRANSIENT_RF_RE = /fragment|timeout|timed out|exceeded max|failed to (get|set|reset) (zone|dhw) (schedule|mode|params)|protocol|busy|retry/i;
 
 export function isTransientRfError(err) {
   return TRANSIENT_RF_RE.test(String(err?.message || err || ""));
@@ -1064,44 +1064,108 @@ export class RamsesBoostCard extends HTMLElement {
   _setStatus(type, text) { this._statusMsg = { type, text }; if (this._statusTimer) clearTimeout(this._statusTimer); this._statusTimer = setTimeout(() => { this._statusMsg = null; this._render(); }, 5000); this._render(); }
   _selectZone(entityId) {
     if (entityId === this._activeEntity) return;
+    this._actionSeq = (this._actionSeq || 0) + 1;
+    this._busy = false;
     this._activeEntity = entityId;
     this._config.entity = entityId;
     this._render();
   }
+  _rfMaxAttempts() {
+    if (this._rfConfig?.maxAttempts != null) return Math.max(1, Number(this._rfConfig.maxAttempts));
+    if (this._config?.rf_retries != null) return Math.max(1, Number(this._config.rf_retries) + 1);
+    return RF_DEFAULTS.maxAttempts;
+  }
   async _triggerBoost(mins) {
     if (!this._hass || this._busy) return;
+    const targetEntity = this._activeEntity;
+    const isDhw = this._isDhw();
+    const boostTempC = Number(this._boostTempC);
+    const seq = (this._actionSeq || 0) + 1;
+    this._actionSeq = seq;
+    const maxAttempts = this._rfMaxAttempts();
+    const retryDelayMs = this._rfConfig?.retryDelayMs ?? RF_DEFAULTS.retryDelayMs;
+    const cooldownMs = this._rfConfig?.cooldownMs ?? 0;
+    const isStale = () => this._actionSeq !== seq || this._activeEntity !== targetEntity;
+    const rfOpts = {
+      maxAttempts,
+      retryDelayMs,
+      cooldownMs,
+      onQueued: () => { if (!isStale()) this._setStatus("ok", this._t("pullQueued")); },
+      onRetry: (nextAttempt, total) => { if (!isStale()) this._setStatus("ok", this._t("pullRetrying", { n: nextAttempt, max: total })); },
+    };
     this._busy = true; this._render();
     try {
-      if (this._isDhw()) {
+      if (isDhw) {
         if (this._config.boost_temp != null && this._config.show_dhw_temp) {
-          await this._hass.callService("ramses_cc", "set_dhw_params", { entity_id: this._activeEntity, setpoint: Number(this._boostTempC) });
+          await callRfWithRetry(
+            () => this._hass.callService("ramses_cc", "set_dhw_params", { entity_id: targetEntity, setpoint: boostTempC }),
+            rfOpts
+          );
+          if (isStale()) return;
         }
-        await this._hass.callService("ramses_cc", "set_dhw_mode", {
-          entity_id: this._activeEntity,
-          mode: "temporary_override",
-          active: true,
-          duration: { minutes: Number(mins) },
-        });
+        await callRfWithRetry(
+          () => this._hass.callService("ramses_cc", "set_dhw_mode", {
+            entity_id: targetEntity,
+            mode: "temporary_override",
+            active: true,
+            duration: { minutes: Number(mins) },
+          }),
+          rfOpts
+        );
       } else {
-        await this._hass.callService("ramses_cc", "set_zone_mode", {
-          entity_id: this._activeEntity,
-          mode: "temporary_override",
-          setpoint: Number(this._boostTempC),
-          duration: { minutes: Number(mins) },
-        });
+        await callRfWithRetry(
+          () => this._hass.callService("ramses_cc", "set_zone_mode", {
+            entity_id: targetEntity,
+            mode: "temporary_override",
+            setpoint: boostTempC,
+            duration: { minutes: Number(mins) },
+          }),
+          rfOpts
+        );
       }
+      if (isStale()) return;
       this._busy = false;
       this._setStatus("ok", this._t("boostedOk", { dur: formatDurationLabel(mins) }));
-    } catch (err) { this._busy = false; this._setStatus("err", err?.message || String(err)); }
+    } catch (err) {
+      if (isStale()) return;
+      this._busy = false;
+      const rawMsg = err?.message || String(err);
+      const msg = isTransientRfError(err) ? this._t("pullRfFailed", { n: maxAttempts, err: rawMsg }) : rawMsg;
+      this._setStatus("err", msg);
+    }
   }
   async _resumeSchedule() {
     if (!this._hass || this._busy) return;
+    const targetEntity = this._activeEntity;
+    const service = this._isDhw() ? "reset_dhw_mode" : "reset_zone_mode";
+    const seq = (this._actionSeq || 0) + 1;
+    this._actionSeq = seq;
+    const maxAttempts = this._rfMaxAttempts();
+    const retryDelayMs = this._rfConfig?.retryDelayMs ?? RF_DEFAULTS.retryDelayMs;
+    const cooldownMs = this._rfConfig?.cooldownMs ?? 0;
+    const isStale = () => this._actionSeq !== seq || this._activeEntity !== targetEntity;
     this._busy = true; this._render();
     try {
-      await this._hass.callService("ramses_cc", this._isDhw() ? "reset_dhw_mode" : "reset_zone_mode", { entity_id: this._activeEntity });
+      await callRfWithRetry(
+        () => this._hass.callService("ramses_cc", service, { entity_id: targetEntity }),
+        {
+          maxAttempts,
+          retryDelayMs,
+          cooldownMs,
+          onQueued: () => { if (!isStale()) this._setStatus("ok", this._t("pullQueued")); },
+          onRetry: (nextAttempt, total) => { if (!isStale()) this._setStatus("ok", this._t("pullRetrying", { n: nextAttempt, max: total })); },
+        }
+      );
+      if (isStale()) return;
       this._busy = false;
       this._setStatus("ok", this._t("resumedOk"));
-    } catch (err) { this._busy = false; this._setStatus("err", err?.message || String(err)); }
+    } catch (err) {
+      if (isStale()) return;
+      this._busy = false;
+      const rawMsg = err?.message || String(err);
+      const msg = isTransientRfError(err) ? this._t("pullRfFailed", { n: maxAttempts, err: rawMsg }) : rawMsg;
+      this._setStatus("err", msg);
+    }
   }
   _overrideBannerInfo(s) {
     const modeObj = s?.attributes?.mode || s?.attributes?.params?.mode;
