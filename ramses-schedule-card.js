@@ -1,5 +1,5 @@
 /**
- * RAMSES Schedule Card (ramses-schedule-card) v0.4.2
+ * RAMSES Schedule Card (ramses-schedule-card) v0.4.3
  * Generic, zero-dependency Home Assistant Lovelace card for Honeywell Evohome /
  * RAMSES-II controllers via `ramses_cc`:
  * - Single-zone (`entity:`) or Multi-zone (`entities: [...]`) support
@@ -10,7 +10,7 @@
  * - Multi-language i18n (en, nl, de, fr) & automatic °C / °F conversion.
  */
 
-export const CARD_VERSION = "0.4.2";
+export const CARD_VERSION = "0.4.3";
 const RRULE_DAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
 
 export const I18N = {
@@ -254,6 +254,14 @@ export async function callRfWithRetry(fn, opts = {}) {
   }
 }
 
+export function entityTempToC(val, hass) {
+  if (val == null || isNaN(val)) return null;
+  const n = Number(val);
+  return hass?.config?.unit_system?.temperature === "°F"
+    ? Math.round((((n - 32) * 5) / 9) * 100) / 100
+    : n;
+}
+
 export function timeToMinutes(t) {
   const p = String(t || "00:00").split(":").map(Number);
   return (isNaN(p[0]) ? 0 : p[0]) * 60 + (isNaN(p[1]) ? 0 : p[1]);
@@ -372,12 +380,17 @@ export class RamsesScheduleCard extends HTMLElement {
     this._calendarEvents = []; this._fetchingCal = false; this._lastCalFetch = 0;
     this._lastEntityScheduleJson = null; this._lastCalStateKey = null; this._statusTimer = null;
   }
+  _currentDhwSetpointC() {
+    const sp = this._getStateObj()?.attributes?.params?.config?.setpoint;
+    return sp != null && !isNaN(sp) ? Number(sp) : 52.0;
+  }
   _defaultOverlayForm(dayIdx) {
+    const dhwSp = this._currentDhwSetpointC();
     return {
       name: "", startDate: nextDateForWeekday(dayIdx), start: "20:00", stop: "21:00",
       days: new Set([dayIdx]), recPreset: "weekly", customInterval: 2, customUnit: "WEEKLY",
       endsMode: "never", endsDate: "", endsCount: 10, tempC: 20.0, dhwMode: "on",
-      useDhwTemp: true, dhwTempC: 52.0, restoreDhwTempC: 52.0,
+      useDhwTemp: true, dhwTempC: dhwSp, restoreDhwTempC: dhwSp,
     };
   }
   setConfig(config) {
@@ -451,8 +464,16 @@ export class RamsesScheduleCard extends HTMLElement {
   _tempUnit() { return this._config?.temperature_unit || this._hass?.config?.unit_system?.temperature || "°C"; }
   _isFahrenheit() { return this._tempUnit() === "°F"; }
   _formatTemp(tempC, decimals = 1) { if (tempC == null || isNaN(tempC)) return "--"; return this._isFahrenheit() ? `${((Number(tempC) * 9) / 5 + 32).toFixed(decimals)}°F` : `${Number(tempC).toFixed(decimals)}°C`; }
-  _minTempC() { const s = this._getStateObj(); return this._isDhw() ? Number(this._config?.min_temp ?? s?.attributes?.min_temp ?? 35.0) : Number(this._config?.min_temp ?? s?.attributes?.min_temp ?? 5.0); }
-  _maxTempC() { const s = this._getStateObj(); return this._isDhw() ? Number(this._config?.max_temp ?? s?.attributes?.max_temp ?? 80.0) : Number(this._config?.max_temp ?? s?.attributes?.max_temp ?? 35.0); }
+  _minTempC() {
+    if (this._config?.min_temp != null) return Number(this._config.min_temp);
+    const attrC = entityTempToC(this._getStateObj()?.attributes?.min_temp, this._hass);
+    return attrC != null ? attrC : (this._isDhw() ? 35.0 : 5.0);
+  }
+  _maxTempC() {
+    if (this._config?.max_temp != null) return Number(this._config.max_temp);
+    const attrC = entityTempToC(this._getStateObj()?.attributes?.max_temp, this._hass);
+    return attrC != null ? attrC : (this._isDhw() ? 80.0 : 35.0);
+  }
   _tempStepC() { const s = this._getStateObj(); return this._isDhw() ? Number(this._config?.temp_step ?? 1.0) : Number(this._config?.temp_step ?? s?.attributes?.target_temp_step ?? 0.5); }
   _normalizeSchedule(raw) {
     if (!Array.isArray(raw)) return null;
@@ -632,8 +653,9 @@ export class RamsesScheduleCard extends HTMLElement {
       else if (isSimple && p.freq === "YEARLY") recPreset = "yearly";
       else recPreset = "custom";
     }
+    const dhwSp = this._currentDhwSetpointC();
     this._editingEvent = ov;
-    this._overlayForm = { name: ov.name || "", startDate: ov.startDate || nextDateForWeekday(this._selectedDay), start: sl.startStr || "20:00", stop: sl.stopStr || "21:00", days: new Set(ov.days), recPreset, customInterval: p.interval || 1, customUnit: p.freq || "WEEKLY", endsMode: p.until ? "on" : p.count ? "after" : "never", endsDate: p.until || "", endsCount: p.count || 10, tempC: sl.tempC ?? 20.0, dhwMode: sl.enabled === false ? "off" : "on", useDhwTemp: Boolean(sl.hasDhwTemp && sl.tempC != null), dhwTempC: sl.tempC ?? 52.0, restoreDhwTempC: sl.restoreTempC ?? 52.0 };
+    this._overlayForm = { name: ov.name || "", startDate: ov.startDate || nextDateForWeekday(this._selectedDay), start: sl.startStr || "20:00", stop: sl.stopStr || "21:00", days: new Set(ov.days), recPreset, customInterval: p.interval || 1, customUnit: p.freq || "WEEKLY", endsMode: p.until ? "on" : p.count ? "after" : "never", endsDate: p.until || "", endsCount: p.count || 10, tempC: sl.tempC ?? 20.0, dhwMode: sl.enabled === false ? "off" : "on", useDhwTemp: Boolean(sl.hasDhwTemp && sl.tempC != null), dhwTempC: sl.tempC ?? dhwSp, restoreDhwTempC: sl.restoreTempC ?? dhwSp };
     this._showOverlayForm = true; this._showSwitchDialog = false; this._render();
   }
   async _deleteCalendarOverlay(uid) {
@@ -767,7 +789,7 @@ export class RamsesScheduleCard extends HTMLElement {
   _updateHeaderMeta() {
     const metaEl = this.shadowRoot?.querySelector(".meta-pill"), s = this._getStateObj();
     if (!metaEl || !s) return;
-    const cur = s.attributes?.current_temperature, sp = s.attributes?.temperature;
+    const cur = entityTempToC(s.attributes?.current_temperature, this._hass), sp = entityTempToC(s.attributes?.temperature, this._hass);
     metaEl.textContent = this._isDhw() ? (cur != null ? `${this._formatTemp(cur)} · ${s.state}` : s.state) : (cur != null && sp != null ? `${this._formatTemp(cur)} → ${this._formatTemp(sp)}` : s.state);
   }
   _render() {
@@ -781,7 +803,7 @@ export class RamsesScheduleCard extends HTMLElement {
     const isDhw = this._isDhw(), isOverlay = this._mode === "overlay", dirtyCount = this._dirtyDayCount();
     const overlays = this._getHaOverlays(), hasCal = Boolean(this._calendarEntity()), runnerOn = this._isRunnerActive(), hasRunner = Boolean(this._runnerEntity());
     const activeSchedule = isOverlay ? this._controllerSchedule : this._draftSchedule, daySps = activeSchedule?.[this._selectedDay]?.switchpoints || [];
-    const cur = s?.attributes?.current_temperature, sp = s?.attributes?.temperature;
+    const cur = entityTempToC(s?.attributes?.current_temperature, this._hass), sp = entityTempToC(s?.attributes?.temperature, this._hass);
     const metaText = !s ? "" : isDhw ? (cur != null ? `${this._formatTemp(cur)} · ${s.state}` : s.state) : (cur != null && sp != null ? `${this._formatTemp(cur)} → ${this._formatTemp(sp)}` : s.state);
 
     const styles = `<style>
@@ -898,7 +920,7 @@ export class RamsesScheduleCard extends HTMLElement {
         }).join("");
       } else {
         slotsHtml = daySps.map((spItem, idx) => {
-          const timeHtml = `<input type="time" step="${(this._config.time_step || 10) * 60}" value="${spItem.time_of_day}" data-time-idx="${idx}" />`;
+          const timeHtml = `<input type="time" step="${(this._config.time_step || 10) * 60}" value="${escapeHtml(spItem.time_of_day)}" data-time-idx="${idx}" />`;
           const valHtml = isDhw ? `<button class="dhw-pill ${spItem.enabled ? "on" : ""}" data-dhw-idx="${idx}">${spItem.enabled ? this._t("on") : this._t("off")}</button>` : `<div class="stepper"><button data-temp-dec="${idx}">−</button><span class="temp-val">${this._formatTemp(spItem.heat_setpoint)}</span><button data-temp-inc="${idx}">+</button></div>`;
           const delHtml = `<button class="del-btn" data-del-idx="${idx}" ${daySps.length <= 1 ? "disabled" : ""} title="Delete">✕</button>`;
           return `<div class="slot-row">${timeHtml}${valHtml}${delHtml}</div>`;
@@ -1058,8 +1080,16 @@ export class RamsesBoostCard extends HTMLElement {
   _tempUnit() { return this._config?.temperature_unit || this._hass?.config?.unit_system?.temperature || "°C"; }
   _isFahrenheit() { return this._tempUnit() === "°F"; }
   _formatTemp(tempC, decimals = 1) { if (tempC == null || isNaN(tempC)) return "--"; return this._isFahrenheit() ? `${((Number(tempC) * 9) / 5 + 32).toFixed(decimals)}°F` : `${Number(tempC).toFixed(decimals)}°C`; }
-  _minTempC() { const s = this._getStateObj(); return this._isDhw() ? Number(this._config?.min_temp ?? s?.attributes?.min_temp ?? 35.0) : Number(this._config?.min_temp ?? s?.attributes?.min_temp ?? 5.0); }
-  _maxTempC() { const s = this._getStateObj(); return this._isDhw() ? Number(this._config?.max_temp ?? s?.attributes?.max_temp ?? 80.0) : Number(this._config?.max_temp ?? s?.attributes?.max_temp ?? 35.0); }
+  _minTempC() {
+    if (this._config?.min_temp != null) return Number(this._config.min_temp);
+    const attrC = entityTempToC(this._getStateObj()?.attributes?.min_temp, this._hass);
+    return attrC != null ? attrC : (this._isDhw() ? 35.0 : 5.0);
+  }
+  _maxTempC() {
+    if (this._config?.max_temp != null) return Number(this._config.max_temp);
+    const attrC = entityTempToC(this._getStateObj()?.attributes?.max_temp, this._hass);
+    return attrC != null ? attrC : (this._isDhw() ? 80.0 : 35.0);
+  }
   _tempStepC() { const s = this._getStateObj(); return this._isDhw() ? Number(this._config?.temp_step ?? 1.0) : Number(this._config?.temp_step ?? s?.attributes?.target_temp_step ?? 0.5); }
   _setStatus(type, text) { this._statusMsg = { type, text }; if (this._statusTimer) clearTimeout(this._statusTimer); this._statusTimer = setTimeout(() => { this._statusMsg = null; this._render(); }, 5000); this._render(); }
   _selectZone(entityId) {
@@ -1096,9 +1126,17 @@ export class RamsesBoostCard extends HTMLElement {
     this._busy = true; this._render();
     try {
       if (isDhw) {
-        if (this._config.boost_temp != null && this._config.show_dhw_temp) {
+        const dhwCfg = this._getStateObj()?.attributes?.params?.config;
+        const overrun = dhwCfg?.overrun;
+        const differential = dhwCfg?.differential;
+        if (this._config.boost_temp != null && this._config.show_dhw_temp && overrun != null && differential != null) {
           await callRfWithRetry(
-            () => this._hass.callService("ramses_cc", "set_dhw_params", { entity_id: targetEntity, setpoint: boostTempC }),
+            () => this._hass.callService("ramses_cc", "set_dhw_params", {
+              entity_id: targetEntity,
+              setpoint: boostTempC,
+              overrun: Number(overrun),
+              differential: Number(differential),
+            }),
             rfOpts
           );
           if (isStale()) return;
@@ -1186,7 +1224,7 @@ export class RamsesBoostCard extends HTMLElement {
     const title = this._entities.length > 1
       ? (this._config.title || curZoneCfg?.name || s?.attributes?.friendly_name || this._activeEntity)
       : (this._config.title || s?.attributes?.friendly_name || this._activeEntity);
-    const cur = s?.attributes?.current_temperature, sp = s?.attributes?.temperature;
+    const cur = entityTempToC(s?.attributes?.current_temperature, this._hass), sp = entityTempToC(s?.attributes?.temperature, this._hass);
     const metaText = !s ? "" : isDhw ? (cur != null ? `${this._formatTemp(cur)} · ${s.state}` : s.state) : (cur != null && sp != null ? `${this._formatTemp(cur)} → ${this._formatTemp(sp)}` : s.state);
     const ov = this._overrideBannerInfo(s);
 

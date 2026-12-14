@@ -27,9 +27,10 @@ A **zero-dependency** Home Assistant Lovelace card for **Honeywell Evohome / RAM
 
 ## Installation (HACS)
 
-1. In Home Assistant, open **HACS → Frontend → ⋮ → Custom repositories**.
-2. Add `https://github.com/scubadam/ramses-schedule-card` with category **Dashboard** (Lovelace).
-3. Install **RAMSES Schedule Card** and reload your browser.
+1. In Home Assistant, open **HACS** and search for **RAMSES Schedule Card**.
+2. Click **Download**, then reload your browser.
+
+*(If it does not appear in your HACS catalog yet, you can add `https://github.com/scubadam/ramses-schedule-card` via **HACS → ⋮ → Custom repositories** with category **Dashboard**.)*
 
 ### Optional: Enable HA Overlay Mode (Local Calendar + 1-Click Blueprint)
 

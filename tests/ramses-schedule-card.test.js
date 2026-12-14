@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
+  entityTempToC,
   timeToMinutes,
   minutesToTime,
   snapMinutes,
@@ -435,6 +436,71 @@ describe("RamsesScheduleCard component integration", () => {
       text: I18N.en.savedOk,
     });
   });
+
+  it("handles Fahrenheit HA installations without double conversion or broken min/max limits", () => {
+    const card = new RamsesScheduleCard();
+    document.body.appendChild(card);
+    card.setConfig({ entity: "climate.living_room", mode: "sync" });
+    const hass = makeMockHass();
+    hass.config.unit_system.temperature = "°F";
+    hass.states["climate.living_room"].attributes.current_temperature = 68.0;
+    hass.states["climate.living_room"].attributes.temperature = 70.0;
+    hass.states["climate.living_room"].attributes.min_temp = 41.0;
+    hass.states["climate.living_room"].attributes.max_temp = 95.0;
+    card.hass = hass;
+
+    // 68°F -> 70°F must not be double-converted to 154.4°F
+    expect(card.shadowRoot.querySelector(".meta-pill").textContent).toBe("68.0°F → 70.0°F");
+    expect(card._minTempC()).toBe(5);
+    expect(card._maxTempC()).toBe(35);
+
+    // Subsequent hass update (_updateHeaderMeta fast path) must also avoid double conversion
+    hass.states["climate.living_room"].attributes.current_temperature = 72.0;
+    card.hass = hass;
+    expect(card.shadowRoot.querySelector(".meta-pill").textContent).toBe("72.0°F → 70.0°F");
+
+    // Display override to °C on a °F HA install converts 72°F -> 22.2°C cleanly
+    card.setConfig({ entity: "climate.living_room", mode: "sync", temperature_unit: "°C" });
+    card.hass = hass;
+    expect(card.shadowRoot.querySelector(".meta-pill").textContent).toBe("22.2°C → 21.1°C");
+    expect(card._minTempC()).toBe(5);
+    expect(card._maxTempC()).toBe(35);
+
+    // Stepping +0.5°C on a 20.0°C switchpoint must yield 20.5°C, not clamp to 41°C
+    card.shadowRoot.querySelector('[data-temp-inc="0"]').click();
+    expect(card._draftSchedule[card._selectedDay].switchpoints[0].heat_setpoint).toBe(20.5);
+  });
+
+  it("prefills DHW overlay target and restore temp from params.config.setpoint", () => {
+    const card = new RamsesScheduleCard();
+    document.body.appendChild(card);
+    card.setConfig({ entity: "water_heater.stored_hw", mode: "overlay" });
+    const hass = makeMockHass();
+    hass.states["water_heater.stored_hw"].attributes.params = {
+      config: { setpoint: 55.0, overrun: 0, differential: 9.0 },
+    };
+    card.hass = hass;
+
+    card.shadowRoot.getElementById("btn-add-ov-toggle").click();
+    expect(card._overlayForm.dhwTempC).toBe(55);
+    expect(card._overlayForm.restoreDhwTempC).toBe(55);
+  });
+
+  it("escapes schedule time_of_day attribute in Sync mode innerHTML", () => {
+    const card = new RamsesScheduleCard();
+    document.body.appendChild(card);
+    card.setConfig({ entity: "climate.living_room", mode: "sync" });
+    const hass = makeMockHass({
+      climateSchedule: makeWeekSchedule([
+        { time_of_day: '07:00" onmouseover="alert(1)', heat_setpoint: 20.0 },
+      ]),
+    });
+    card.hass = hass;
+
+    const input = card.shadowRoot.querySelector('input[data-time-idx="0"]');
+    expect(input).toBeTruthy();
+    expect(input.getAttribute("onmouseover")).toBeNull();
+  });
 });
 
 describe("RF retry & serialization helpers", () => {
@@ -606,5 +672,64 @@ describe("RamsesBoostCard component integration", () => {
       type: "ok",
       text: I18N.en.boostedOk.replace("{dur}", "1h"),
     });
+  });
+
+  it("passes controller overrun and differential on DHW set_dhw_params and skips when unavailable", async () => {
+    const card = new RamsesBoostCard();
+    document.body.appendChild(card);
+    card.setConfig({
+      entity: "water_heater.stored_hw",
+      boost_temp: 60.0,
+      show_dhw_temp: true,
+      durations: [60],
+    });
+    card._rfConfig = { maxAttempts: 1, retryDelayMs: 0, cooldownMs: 0 };
+    const hass = makeMockHass();
+    hass.states["water_heater.stored_hw"].attributes.params = {
+      config: { setpoint: 52.0, overrun: 0, differential: 9.0 },
+    };
+    card.hass = hass;
+
+    await card._triggerBoost(60);
+    expect(hass.callService).toHaveBeenCalledWith("ramses_cc", "set_dhw_params", {
+      entity_id: "water_heater.stored_hw",
+      setpoint: 60,
+      overrun: 0,
+      differential: 9,
+    });
+    expect(hass.callService).toHaveBeenCalledWith("ramses_cc", "set_dhw_mode", {
+      entity_id: "water_heater.stored_hw",
+      mode: "temporary_override",
+      active: true,
+      duration: { minutes: 60 },
+    });
+
+    // When overrun/differential are unavailable, skip set_dhw_params but still call set_dhw_mode
+    hass.callService.mockClear();
+    hass.states["water_heater.stored_hw"].attributes.params = { config: null };
+    await card._triggerBoost(60);
+    expect(hass.callService).not.toHaveBeenCalledWith("ramses_cc", "set_dhw_params", expect.anything());
+    expect(hass.callService).toHaveBeenCalledWith("ramses_cc", "set_dhw_mode", expect.anything());
+  });
+
+  it("formats Fahrenheit entity attributes correctly in RamsesBoostCard", () => {
+    expect(entityTempToC(68, { config: { unit_system: { temperature: "°F" } } })).toBe(20);
+    expect(entityTempToC(20, { config: { unit_system: { temperature: "°C" } } })).toBe(20);
+    expect(entityTempToC(null, { config: { unit_system: { temperature: "°F" } } })).toBeNull();
+
+    const card = new RamsesBoostCard();
+    document.body.appendChild(card);
+    card.setConfig({ entity: "climate.living_room", durations: [60] });
+    const hass = makeMockHass();
+    hass.config.unit_system.temperature = "°F";
+    hass.states["climate.living_room"].attributes.current_temperature = 68.0;
+    hass.states["climate.living_room"].attributes.temperature = 70.0;
+    hass.states["climate.living_room"].attributes.min_temp = 41.0;
+    hass.states["climate.living_room"].attributes.max_temp = 95.0;
+    card.hass = hass;
+
+    expect(card.shadowRoot.querySelector(".meta-pill").textContent).toBe("68.0°F → 70.0°F");
+    expect(card._minTempC()).toBe(5);
+    expect(card._maxTempC()).toBe(35);
   });
 });

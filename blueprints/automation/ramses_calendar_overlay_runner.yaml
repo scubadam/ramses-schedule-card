@@ -35,6 +35,12 @@ actions:
       payload: "{{ trigger.calendar_event.description | default('{}') | from_json({}) }}"
       target_entity: "{{ payload.get('entity', '') if payload is mapping else '' }}"
       is_dhw: "{{ target_entity.startswith('water_heater.') }}"
+      dhw_config: >-
+        {% set params = state_attr(target_entity, 'params') %}
+        {{ params.get('config') if params is mapping and params.get('config') is mapping else {} }}
+      dhw_overrun: "{{ dhw_config.get('overrun') if dhw_config is mapping else none }}"
+      dhw_differential: "{{ dhw_config.get('differential') if dhw_config is mapping else none }}"
+      has_dhw_params: "{{ dhw_overrun is not none and dhw_differential is not none }}"
       end_local: >-
         {% set dt = as_datetime(trigger.calendar_event.end) %}
         {{ as_local(dt).strftime('%Y-%m-%d %H:%M:%S') if dt is not none else '' }}
@@ -49,13 +55,15 @@ actions:
         sequence:
           - if:
               - condition: template
-                value_template: "{{ payload.get('temp') is not none and payload.get('mode', 'on') != 'off' }}"
+                value_template: "{{ payload.get('temp') is not none and payload.get('mode', 'on') != 'off' and has_dhw_params }}"
             then:
               - action: ramses_cc.set_dhw_params
                 target:
                   entity_id: "{{ target_entity }}"
                 data:
                   setpoint: "{{ payload.temp | float }}"
+                  overrun: "{{ dhw_overrun | int }}"
+                  differential: "{{ dhw_differential | float }}"
           - if:
               - condition: template
                 value_template: "{{ payload.get('mode') in ['on', 'off', 'boost'] and end_local != '' }}"
@@ -118,13 +126,15 @@ actions:
                     sequence:
                       - if:
                           - condition: template
-                            value_template: "{{ payload.get('restore_temp') is not none }}"
+                            value_template: "{{ payload.get('restore_temp') is not none and has_dhw_params }}"
                         then:
                           - action: ramses_cc.set_dhw_params
                             target:
                               entity_id: "{{ target_entity }}"
                             data:
                               setpoint: "{{ payload.restore_temp | float }}"
+                              overrun: "{{ dhw_overrun | int }}"
+                              differential: "{{ dhw_differential | float }}"
                       - action: ramses_cc.reset_dhw_mode
                         target:
                           entity_id: "{{ target_entity }}"

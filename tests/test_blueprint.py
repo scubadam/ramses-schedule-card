@@ -66,6 +66,16 @@ def test_blueprint_guards_against_overlapping_events_on_end():
     assert "not has_overlapping_event" in raw
 
 
+def test_blueprint_preserves_dhw_overrun_and_differential():
+    """Verify set_dhw_params passes controller overrun/differential and skips write when unavailable."""
+    raw = BLUEPRINT_PATH.read_text(encoding="utf-8")
+    assert "state_attr(target_entity, 'params')" in raw
+    assert "has_dhw_params" in raw
+    assert raw.count(" overrun:") == 2
+    assert raw.count(" differential:") == 2
+    assert raw.count("and has_dhw_params") == 2
+
+
 def test_blueprint_edge_case_payloads():
     """Validate normal, DHW OFF, multi-zone, and non-JSON human description edge cases."""
     dhw_on = json.loads(
