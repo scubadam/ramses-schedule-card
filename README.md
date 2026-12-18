@@ -14,6 +14,10 @@ A **zero-dependency** Home Assistant Lovelace card for **Honeywell Evohome / RAM
 | :---: | :---: |
 | ![Custom Recurrence](docs/images/custom-recurrence.png) | ![Mode-Switch Dialog](docs/images/mode-switch-dialog.png) |
 
+| Multi-Zone HA Overlay Form | Shared Multi-Zone Schedule |
+| :---: | :---: |
+| ![Multi-Zone HA Overlay Form](docs/images/multi-zone-overlay-form.png) | ![Shared Multi-Zone Schedule](docs/images/multi-zone-schedule.png) |
+
 ## Features
 
 - **Two Modes in One Card:**

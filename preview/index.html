@@ -45,6 +45,11 @@
       <ramses-schedule-card id="card"></ramses-schedule-card>
     </div>
 
+    <div class="col">
+      <h3 style="margin:0 0 10px">Quick Boost Preview</h3>
+      <ramses-boost-card id="boost-card"></ramses-boost-card>
+    </div>
+
     <script type="module">
       import "../ramses-schedule-card.js";
 
@@ -71,6 +76,8 @@
         },
       ];
 
+      const serviceCalls = [];
+
       const mockHass = {
         language: "en",
         locale: { language: "en" },
@@ -83,10 +90,30 @@
               friendly_name: "Living Room",
               current_temperature: 19.6,
               temperature: 19.0,
+              min_temp: 5.0,
+              max_temp: 35.0,
+              target_temp_step: 0.5,
               schedule: week([
                 { time_of_day: "06:50", heat_setpoint: 19.0 },
                 { time_of_day: "08:00", heat_setpoint: 18.5 },
                 { time_of_day: "22:30", heat_setpoint: 19.0 },
+              ]),
+            },
+          },
+          "climate.office": {
+            entity_id: "climate.office",
+            state: "heat",
+            attributes: {
+              friendly_name: "Office",
+              current_temperature: 18.9,
+              temperature: 18.5,
+              min_temp: 5.0,
+              max_temp: 35.0,
+              target_temp_step: 0.5,
+              schedule: week([
+                { time_of_day: "07:30", heat_setpoint: 19.0 },
+                { time_of_day: "12:00", heat_setpoint: 18.0 },
+                { time_of_day: "18:00", heat_setpoint: 16.5 },
               ]),
             },
           },
@@ -97,6 +124,9 @@
               friendly_name: "Bedroom",
               current_temperature: 17.8,
               temperature: 17.5,
+              min_temp: 5.0,
+              max_temp: 35.0,
+              target_temp_step: 0.5,
               schedule: week([
                 { time_of_day: "07:00", heat_setpoint: 19.0 },
                 { time_of_day: "21:30", heat_setpoint: 16.5 },
@@ -109,6 +139,11 @@
             attributes: {
               friendly_name: "Hot Water",
               current_temperature: 53.5,
+              min_temp: 30.0,
+              max_temp: 85.0,
+              params: {
+                config: { setpoint: 52.0, overrun: 0, differential: 9.0 },
+              },
               schedule: week([
                 { time_of_day: "07:30", enabled: true },
                 { time_of_day: "08:00", enabled: false },
@@ -130,19 +165,33 @@
           },
         },
         callService: async (domain, service, data) => {
+          serviceCalls.push({ domain, service, data });
           console.log("callService", domain, service, data);
         },
         callWS: async (msg) => {
           console.log("callWS", msg);
           if (msg.type === "calendar/event/create") {
             mockEvents.push({
-              uid: `mock-${Date.now()}`,
+              uid: `mock-${Date.now()}-${mockEvents.length}`,
               summary: msg.event.summary,
               description: msg.event.description,
               start: { dateTime: msg.event.dtstart },
               end: { dateTime: msg.event.dtend },
               rrule: msg.event.rrule || null,
             });
+          }
+          if (msg.type === "calendar/event/update") {
+            const idx = mockEvents.findIndex((e) => e.uid === msg.uid);
+            if (idx >= 0) {
+              mockEvents[idx] = {
+                ...mockEvents[idx],
+                summary: msg.event.summary,
+                description: msg.event.description,
+                start: { dateTime: msg.event.dtstart },
+                end: { dateTime: msg.event.dtend },
+                rrule: msg.event.rrule || null,
+              };
+            }
           }
           if (msg.type === "calendar/event/delete") {
             const idx = mockEvents.findIndex((e) => e.uid === msg.uid);
@@ -155,11 +204,29 @@
 
       const card = document.getElementById("card");
       card.setConfig({
-        entities: ["climate.living_room", "climate.bedroom", "water_heater.stored_hw"],
+        entities: [
+          "climate.living_room",
+          "climate.office",
+          "climate.bedroom",
+          "water_heater.stored_hw",
+        ],
         calendar_entity: "calendar.evohome_schedules",
         runner_entity: "automation.ramses_calendar_overlay_runner",
       });
       card.hass = mockHass;
+
+      const boostCard = document.getElementById("boost-card");
+      boostCard.setConfig({
+        entities: ["climate.living_room", "climate.office", "water_heater.stored_hw"],
+        boost_temp: 22.0,
+        durations: [30, 60, 120],
+        show_temp_control: true,
+      });
+      boostCard.hass = mockHass;
+
+      window.__mockHass = mockHass;
+      window.__mockEvents = mockEvents;
+      window.__serviceCalls = serviceCalls;
     </script>
   </body>
 </html>
