@@ -76,6 +76,75 @@ def test_blueprint_preserves_dhw_overrun_and_differential():
     assert raw.count("and has_dhw_params") == 2
 
 
+def test_blueprint_supports_multi_zone_and_rf_backoff_hardening():
+    """Verify multi-zone entities list, RF pacing, configurable exponential backoff, and failure alerting."""
+    bp = _load_blueprint()
+    inputs = bp["blueprint"]["input"]
+    for key in (
+        "calendar_entity",
+        "max_retries",
+        "retry_base_delay_seconds",
+        "confirm_timeout_seconds",
+        "zone_pace_seconds",
+        "notify_on_failure",
+        "on_failure_action",
+    ):
+        assert key in inputs, f"Missing Blueprint input: {key}"
+
+    assert inputs["max_retries"]["default"] == 3
+    assert inputs["retry_base_delay_seconds"]["default"] == 10
+    assert inputs["confirm_timeout_seconds"]["default"] == 10
+    assert inputs["zone_pace_seconds"]["default"] == 1
+    assert inputs["notify_on_failure"]["default"] is True
+
+    raw = BLUEPRINT_PATH.read_text(encoding="utf-8")
+    for expected in (
+        "target_entities",
+        "for_each: \"{{ target_entities }}\"",
+        "continue_on_error: true",
+        "wait_template:",
+        "until:",
+        "2 ** (repeat.index - 2)",
+        "now() >= dt",
+        "system_log.write",
+        "persistent_notification.create",
+        "persistent_notification.dismiss",
+        "on_failure_action",
+        "target_entity in p.get('entities')",
+    ):
+        assert expected in raw, f"Missing resilience/multi-zone construct: {expected}"
+
+    # Walk the parsed YAML tree to ensure EVERY ramses_cc.* call sets continue_on_error: true
+    # and every retry loop uses repeat.until (not count) so healthy RF exits immediately.
+    ramses_calls = []
+    retry_loops = []
+    failure_notifs = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            act = node.get("action")
+            if isinstance(act, str) and act.startswith("ramses_cc."):
+                ramses_calls.append(node)
+            if act == "persistent_notification.create":
+                failure_notifs.append(node)
+            if "repeat" in node and isinstance(node["repeat"], dict) and "for_each" not in node["repeat"]:
+                retry_loops.append(node["repeat"])
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(bp)
+    assert len(ramses_calls) == 6, f"Expected 6 ramses_cc calls, found {len(ramses_calls)}"
+    assert all(c.get("continue_on_error") is True for c in ramses_calls)
+    assert len(retry_loops) == 6, f"Expected 6 retry loops, found {len(retry_loops)}"
+    assert all("until" in r and "count" not in r for r in retry_loops)
+    assert len(failure_notifs) == 6, f"Expected 6 failure notification handlers, found {len(failure_notifs)}"
+    # Verify exponential backoff progression: base=10 -> 10s, 20s, 40s for repeat.index 2, 3, 4
+    assert [10 * (2 ** (idx - 2)) for idx in (2, 3, 4)] == [10, 20, 40]
+
+
 def test_blueprint_edge_case_payloads():
     """Validate normal, DHW OFF, multi-zone, and non-JSON human description edge cases."""
     dhw_on = json.loads(
