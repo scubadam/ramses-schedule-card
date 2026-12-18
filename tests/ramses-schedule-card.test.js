@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
+  parseOverlayTargets,
   entityTempToC,
   timeToMinutes,
   minutesToTime,
@@ -500,6 +501,93 @@ describe("RamsesScheduleCard component integration", () => {
     const input = card.shadowRoot.querySelector('input[data-time-idx="0"]');
     expect(input).toBeTruthy();
     expect(input.getAttribute("onmouseover")).toBeNull();
+  });
+
+  it("creates, renders, warns on clashes, and edits multi-zone HA overlays", async () => {
+    expect(parseOverlayTargets({ entity: "climate.living_room" })).toEqual(["climate.living_room"]);
+    expect(parseOverlayTargets({ entities: ["climate.living_room", "climate.bedroom", "climate.living_room"] })).toEqual([
+      "climate.living_room",
+      "climate.bedroom",
+    ]);
+    expect(parseOverlayTargets({})).toEqual([]);
+
+    const card = new RamsesScheduleCard();
+    document.body.appendChild(card);
+    card.setConfig({
+      entities: ["climate.living_room", "climate.bedroom", "water_heater.stored_hw"],
+      calendar_entity: "calendar.evohome_schedules",
+      mode: "overlay",
+    });
+    const hass = makeMockHass();
+    card.hass = hass;
+
+    // Open Add Overlay form: heating zones picker appears, DHW excluded
+    card.shadowRoot.getElementById("btn-add-ov-toggle").click();
+    const zoneChips = [...card.shadowRoot.querySelectorAll("[data-ov-zone]")].map((el) => el.dataset.ovZone);
+    expect(zoneChips).toEqual(["climate.living_room", "climate.bedroom"]);
+
+    // Click "All zones" and set 20:00–22:00 (overlaps Bedroom's 21:30 Evohome switchpoint)
+    card.shadowRoot.getElementById("ov-zones-all").click();
+    card._overlayForm.name = "WFH Warmth";
+    card._overlayForm.startDate = "2026-12-17";
+    card._overlayForm.start = "20:00";
+    card._overlayForm.stop = "22:00";
+    card._overlayForm.tempC = 21.0;
+    card._overlayForm.recPreset = "weekly";
+    card._overlayForm.days = new Set([3]);
+    card._render();
+
+    expect(card.shadowRoot.querySelector(".clash-warn").textContent).toContain("Bedroom");
+    expect(card.shadowRoot.querySelector(".clash-warn").textContent).toContain("21:30");
+    expect(card.shadowRoot.querySelector(".hint-note").textContent).toContain("Re-import");
+
+    await card._submitOverlayForm();
+    expect(hass.callWS).toHaveBeenCalledWith({
+      type: "calendar/event/create",
+      entity_id: "calendar.evohome_schedules",
+      event: {
+        summary: "WFH Warmth",
+        description: JSON.stringify({
+          entities: ["climate.living_room", "climate.bedroom"],
+          temp: 21,
+        }),
+        dtstart: "2026-12-17T20:00:00",
+        dtend: "2026-12-17T22:00:00",
+        rrule: "FREQ=WEEKLY;BYDAY=TH",
+      },
+    });
+
+    // Shared multi-zone event renders on both Living Room and Bedroom with a "2 zones" badge
+    const sharedEv = {
+      uid: "multi-1",
+      summary: "WFH Warmth",
+      description: JSON.stringify({ entities: ["climate.living_room", "climate.bedroom"], temp: 21 }),
+      start: { dateTime: "2026-12-17T20:00:00" },
+      end: { dateTime: "2026-12-17T22:00:00" },
+      rrule: "FREQ=WEEKLY;BYDAY=TH",
+    };
+    card._calendarEvents = [sharedEv];
+    card._selectedDay = 3;
+    card._render();
+    expect(card.shadowRoot.querySelector(".badge.zones").textContent).toBe("2 zones");
+
+    card._selectZone("climate.bedroom");
+    expect(card.shadowRoot.querySelector(".badge.zones").textContent).toBe("2 zones");
+
+    // Editing and unchecking Living Room downgrades cleanly to single-zone "entity" format
+    hass.callWS.mockClear();
+    card._openEditOverlayForm("multi-1");
+    card.shadowRoot.querySelector('[data-ov-zone="climate.living_room"]').click();
+    await card._submitOverlayForm();
+    expect(hass.callWS).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "calendar/event/update",
+        uid: "multi-1",
+        event: expect.objectContaining({
+          description: JSON.stringify({ entity: "climate.bedroom", temp: 21 }),
+        }),
+      })
+    );
   });
 });
 

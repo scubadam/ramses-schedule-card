@@ -1,5 +1,7 @@
 # RAMSES Schedule Card
 
+[![hacs_badge](https://img.shields.io/badge/HACS-Default-41BDF5.svg)](https://github.com/hacs/integration)
+
 A **zero-dependency** Home Assistant Lovelace card for **Honeywell Evohome / RAMSES-II** heating and hot water schedules via [`ramses_cc`](https://github.com/ramses-rf/ramses_cc).
 
 ## Screenshots
@@ -18,7 +20,8 @@ A **zero-dependency** Home Assistant Lovelace card for **Honeywell Evohome / RAM
   - **🧩 HA Overlay** *(default)*: Keeps your resilient Evohome controller 7-day schedule read-only as the baseline and overlays **Home Assistant Local Calendar** schedules on a dual 24h timeline — with full **Google Calendar / RFC-5545 Custom Recurrence** (Does not repeat, Daily, Weekly, Monthly, Yearly, Every *N* days/weeks/months/years, weekday picker, End date / Occurrence count).
   - **⇄ Evohome Sync**: Direct two-way editing of your Evohome controller's 7-day flash schedule (`set_zone_schedule` / `set_dhw_schedule`) with Copy Day (Weekdays, Weekends, All Days, individual days), 10-minute snapping, Draft vs Controller diff bar, and Save / Discard.
 - **Hot Water (DHW) Temperature Support:** Evohome's native DHW schedule only stores `ON`/`OFF` times; HA Overlays also support **Target Temp** and **Restore Temp at End** (e.g. a fortnightly 60°C Legionella cycle that automatically restores 52°C and returns to Evohome's schedule).
-- **Single-Zone or Multi-Zone:** Use one card per zone (`entity:`) or combine multiple zones + Hot Water into a single card with zone tabs (`entities:`).
+- **Single-Zone or Multi-Zone:** Use one card per zone (`entity:`) or combine multiple zones + Hot Water into a single card with zone tabs (`entities:`), including **multi-zone HA Overlays** (apply one shared setpoint overlay across selected or all heating zones with live cross-zone clash warnings).
+- **Resilient RF Handling:** Cross-card RF request queuing & backoff in the UI (`rf_retries`), plus configurable exponential backoff retries, multi-zone RF pacing, and failure notifications in the runner Blueprint.
 - **Clash Detection & Smart Mode-Switch Dialog:** Flags HA overlays that overlap Evohome switchpoints and offers to merge compatible weekly overlays into Evohome when switching to Sync mode.
 - **i18n & Units:** Built-in English, Dutch, German, and French (`en`, `nl`, `de`, `fr`) + automatic `°C` / `°F` conversion.
 - **Zero Runtime Dependencies:** Pure vanilla Web Component (`ramses-schedule-card.js`) + HA's built-in Local Calendar.
@@ -39,7 +42,8 @@ A **zero-dependency** Home Assistant Lovelace card for **Honeywell Evohome / RAM
 
 [![Open your Home Assistant instance and show the blueprint import dialog.](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fscubadam%2Framses-schedule-card%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Framses_calendar_overlay_runner.yaml)
 
-3. Create one automation from the Blueprint pointing to `calendar.evohome_schedules`.
+3. Create one automation from the Blueprint pointing to `calendar.evohome_schedules` (optional Blueprint inputs let you tune RF retry count, exponential backoff, confirmation timeout, multi-zone RF pacing, and failure notifications).
+4. **Upgrading:** HACS updates the card automatically, while Blueprints are updated via **Settings → Automations & Scenes → Blueprints → ⋮ → Re-import blueprint**.
 
 ---
 

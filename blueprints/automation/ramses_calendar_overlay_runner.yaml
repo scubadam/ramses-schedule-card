@@ -1,11 +1,13 @@
 blueprint:
   name: RAMSES Calendar Overlay Runner
   description: >
-    Executes heating (climate.*) and hot water (water_heater.*) overlay events
-    created by ramses-schedule-card in a Home Assistant Local Calendar.
-    Uses Evohome temporary_override with an explicit `until` timestamp so the
-    controller automatically reverts even if Home Assistant is offline at event
-    end, and guards against overlapping events on the same zone.
+    Executes single-zone and multi-zone heating (climate.*) and hot water
+    (water_heater.*) overlay events created by ramses-schedule-card in a Home
+    Assistant Local Calendar. Uses Evohome temporary_override with an explicit
+    `until` timestamp so the controller automatically reverts even if Home
+    Assistant is offline at event end, guards against overlapping events per
+    zone, paces multi-zone RF writes, and retries dropped RF commands with
+    configurable exponential backoff and failure notifications.
   domain: automation
   source_url: https://github.com/scubadam/ramses-schedule-card/blob/main/blueprints/automation/ramses_calendar_overlay_runner.yaml
   input:
@@ -15,6 +17,57 @@ blueprint:
       selector:
         entity:
           domain: calendar
+    max_retries:
+      name: Max RF retries
+      description: Number of retry attempts after the initial RF call if ramses_cc does not confirm the state change (0 disables retries).
+      default: 3
+      selector:
+        number:
+          min: 0
+          max: 6
+          step: 1
+    retry_base_delay_seconds:
+      name: Initial retry backoff (seconds)
+      description: Delay before the first retry; doubles on each subsequent retry (e.g. 10s -> 20s -> 40s).
+      default: 10
+      selector:
+        number:
+          min: 2
+          max: 60
+          step: 1
+          unit_of_measurement: s
+    confirm_timeout_seconds:
+      name: State confirmation timeout (seconds)
+      description: How long to wait for ramses_cc entity attributes to confirm each RF command before retrying.
+      default: 10
+      selector:
+        number:
+          min: 3
+          max: 30
+          step: 1
+          unit_of_measurement: s
+    zone_pace_seconds:
+      name: Multi-zone RF pacing delay (seconds)
+      description: Pause between zones when executing a multi-zone overlay to avoid flooding 868 MHz RF.
+      default: 1
+      selector:
+        number:
+          min: 0
+          max: 10
+          step: 1
+          unit_of_measurement: s
+    notify_on_failure:
+      name: Persistent notification on RF failure
+      description: Raise a per-entity Home Assistant persistent notification if all RF attempts remain unconfirmed (auto-dismissed on next success).
+      default: true
+      selector:
+        boolean: {}
+    on_failure_action:
+      name: Optional failure action
+      description: Optional action(s) to run when all RF attempts fail (e.g. mobile push notification). Variables `failed_entity` and `failed_action` are available.
+      default: []
+      selector:
+        action: {}
 
 mode: parallel
 max: 20
@@ -32,66 +85,243 @@ triggers:
 actions:
   - variables:
       cal_entity: !input calendar_entity
+      max_retries: !input max_retries
+      retry_base_delay: !input retry_base_delay_seconds
+      confirm_timeout: !input confirm_timeout_seconds
+      zone_pace: !input zone_pace_seconds
+      notify_on_failure: !input notify_on_failure
+      max_attempts: "{{ (max_retries | int(3)) + 1 }}"
       payload: "{{ trigger.calendar_event.description | default('{}') | from_json({}) }}"
-      target_entity: "{{ payload.get('entity', '') if payload is mapping else '' }}"
-      is_dhw: "{{ target_entity.startswith('water_heater.') }}"
-      dhw_config: >-
-        {% set params = state_attr(target_entity, 'params') %}
-        {{ params.get('config') if params is mapping and params.get('config') is mapping else {} }}
-      dhw_overrun: "{{ dhw_config.get('overrun') if dhw_config is mapping else none }}"
-      dhw_differential: "{{ dhw_config.get('differential') if dhw_config is mapping else none }}"
-      has_dhw_params: "{{ dhw_overrun is not none and dhw_differential is not none }}"
+      target_entities: >-
+        {% if payload is mapping %}
+          {% if payload.get('entities') is iterable and payload.get('entities') is not string %}
+            {{ payload.get('entities') | select('string') | reject('equalto', '') | list }}
+          {% elif payload.get('entity') is string and payload.get('entity') != '' %}
+            {{ [payload.get('entity')] }}
+          {% else %}
+            []
+          {% endif %}
+        {% else %}
+          []
+        {% endif %}
       end_local: >-
         {% set dt = as_datetime(trigger.calendar_event.end) %}
         {{ as_local(dt).strftime('%Y-%m-%d %H:%M:%S') if dt is not none else '' }}
   - condition: template
-    value_template: "{{ target_entity != '' }}"
+    value_template: "{{ target_entities | length > 0 }}"
   - choose:
       - conditions:
           - condition: trigger
             id: start
-          - condition: template
-            value_template: "{{ is_dhw }}"
         sequence:
-          - if:
-              - condition: template
-                value_template: "{{ payload.get('temp') is not none and payload.get('mode', 'on') != 'off' and has_dhw_params }}"
-            then:
-              - action: ramses_cc.set_dhw_params
-                target:
-                  entity_id: "{{ target_entity }}"
-                data:
-                  setpoint: "{{ payload.temp | float }}"
-                  overrun: "{{ dhw_overrun | int }}"
-                  differential: "{{ dhw_differential | float }}"
-          - if:
-              - condition: template
-                value_template: "{{ payload.get('mode') in ['on', 'off', 'boost'] and end_local != '' }}"
-            then:
-              - action: ramses_cc.set_dhw_mode
-                target:
-                  entity_id: "{{ target_entity }}"
-                data:
-                  mode: temporary_override
-                  active: "{{ payload.mode != 'off' }}"
-                  until: "{{ end_local }}"
-      - conditions:
-          - condition: trigger
-            id: start
-          - condition: template
-            value_template: "{{ not is_dhw }}"
-        sequence:
-          - if:
-              - condition: template
-                value_template: "{{ payload.get('temp') is not none and end_local != '' }}"
-            then:
-              - action: ramses_cc.set_zone_mode
-                target:
-                  entity_id: "{{ target_entity }}"
-                data:
-                  mode: temporary_override
-                  setpoint: "{{ payload.temp | float }}"
-                  until: "{{ end_local }}"
+          - repeat:
+              for_each: "{{ target_entities }}"
+              sequence:
+                - variables:
+                    target_entity: "{{ repeat.item }}"
+                    zone_idx: "{{ repeat.index }}"
+                    is_dhw: "{{ target_entity.startswith('water_heater.') }}"
+                    notif_id: "ramses_overlay_err_{{ target_entity | replace('.', '_') }}"
+                    dhw_config: >-
+                      {% set params = state_attr(target_entity, 'params') %}
+                      {{ params.get('config') if params is mapping and params.get('config') is mapping else {} }}
+                    dhw_overrun: "{{ dhw_config.get('overrun') if dhw_config is mapping else none }}"
+                    dhw_differential: "{{ dhw_config.get('differential') if dhw_config is mapping else none }}"
+                    has_dhw_params: "{{ dhw_overrun is not none and dhw_differential is not none }}"
+                - if:
+                    - condition: template
+                      value_template: "{{ zone_idx | int > 1 and zone_pace | int > 0 }}"
+                  then:
+                    - delay:
+                        seconds: "{{ zone_pace | int }}"
+                - choose:
+                    - conditions:
+                        - condition: template
+                          value_template: "{{ is_dhw }}"
+                      sequence:
+                        - if:
+                            - condition: template
+                              value_template: "{{ payload.get('temp') is not none and payload.get('mode', 'on') != 'off' and has_dhw_params }}"
+                          then:
+                            - repeat:
+                                sequence:
+                                  - if:
+                                      - condition: template
+                                        value_template: "{{ repeat.index > 1 }}"
+                                    then:
+                                      - delay:
+                                          seconds: "{{ (retry_base_delay | int(10)) * (2 ** (repeat.index - 2)) }}"
+                                  - action: ramses_cc.set_dhw_params
+                                    continue_on_error: true
+                                    target:
+                                      entity_id: "{{ target_entity }}"
+                                    data:
+                                      setpoint: "{{ payload.temp | float }}"
+                                      overrun: "{{ dhw_overrun | int }}"
+                                      differential: "{{ dhw_differential | float }}"
+                                  - wait_template: >-
+                                      {% set cur_sp = ((state_attr(target_entity, 'params') or {}).get('config') or {}).get('setpoint') %}
+                                      {{ cur_sp is not none and (cur_sp | float(-999) == payload.temp | float) }}
+                                    timeout:
+                                      seconds: "{{ confirm_timeout | int(10) }}"
+                                    continue_on_timeout: true
+                                until:
+                                  - condition: template
+                                    value_template: >-
+                                      {% set dt = as_datetime(trigger.calendar_event.end) %}
+                                      {% set cur_sp = ((state_attr(target_entity, 'params') or {}).get('config') or {}).get('setpoint') %}
+                                      {{ (cur_sp is not none and (cur_sp | float(-999) == payload.temp | float)) or repeat.index >= (max_attempts | int) or (dt is not none and now() >= dt) }}
+                            - variables:
+                                dhw_params_ok: >-
+                                  {% set cur_sp = ((state_attr(target_entity, 'params') or {}).get('config') or {}).get('setpoint') %}
+                                  {{ cur_sp is not none and (cur_sp | float(-999) == payload.temp | float) }}
+                                failed_entity: "{{ target_entity }}"
+                                failed_action: "set_dhw_params ({{ payload.temp }}°C)"
+                            - if:
+                                - condition: template
+                                  value_template: "{{ not dhw_params_ok }}"
+                              then:
+                                - action: system_log.write
+                                  data:
+                                    logger: ramses_schedule_card.blueprint
+                                    level: warning
+                                    message: "RAMSES overlay failed after {{ max_attempts }} attempt(s): {{ failed_action }} on {{ failed_entity }} was not confirmed over RF."
+                                - if:
+                                    - condition: template
+                                      value_template: "{{ notify_on_failure }}"
+                                  then:
+                                    - action: persistent_notification.create
+                                      data:
+                                        notification_id: "{{ notif_id }}"
+                                        title: "RAMSES Schedule Overlay RF Warning"
+                                        message: "Failed to confirm {{ failed_action }} on {{ target_entity }} after {{ max_attempts }} attempt(s). Check RAMSES RF reception."
+                                - sequence: !input on_failure_action
+                        - if:
+                            - condition: template
+                              value_template: "{{ payload.get('mode') in ['on', 'off', 'boost'] and end_local != '' }}"
+                          then:
+                            - repeat:
+                                sequence:
+                                  - if:
+                                      - condition: template
+                                        value_template: "{{ repeat.index > 1 }}"
+                                    then:
+                                      - delay:
+                                          seconds: "{{ (retry_base_delay | int(10)) * (2 ** (repeat.index - 2)) }}"
+                                  - action: ramses_cc.set_dhw_mode
+                                    continue_on_error: true
+                                    target:
+                                      entity_id: "{{ target_entity }}"
+                                    data:
+                                      mode: temporary_override
+                                      active: "{{ payload.mode != 'off' }}"
+                                      until: "{{ end_local }}"
+                                  - wait_template: >-
+                                      {% set m = (state_attr(target_entity, 'mode') or (state_attr(target_entity, 'params') or {}).get('mode') or {}).get('mode') %}
+                                      {{ m == 'temporary_override' }}
+                                    timeout:
+                                      seconds: "{{ confirm_timeout | int(10) }}"
+                                    continue_on_timeout: true
+                                until:
+                                  - condition: template
+                                    value_template: >-
+                                      {% set dt = as_datetime(trigger.calendar_event.end) %}
+                                      {% set m = (state_attr(target_entity, 'mode') or (state_attr(target_entity, 'params') or {}).get('mode') or {}).get('mode') %}
+                                      {{ m == 'temporary_override' or repeat.index >= (max_attempts | int) or (dt is not none and now() >= dt) }}
+                            - variables:
+                                dhw_mode_ok: >-
+                                  {% set m = (state_attr(target_entity, 'mode') or (state_attr(target_entity, 'params') or {}).get('mode') or {}).get('mode') %}
+                                  {{ m == 'temporary_override' }}
+                                failed_entity: "{{ target_entity }}"
+                                failed_action: "set_dhw_mode ({{ payload.mode }})"
+                            - if:
+                                - condition: template
+                                  value_template: "{{ dhw_mode_ok }}"
+                              then:
+                                - action: persistent_notification.dismiss
+                                  data:
+                                    notification_id: "{{ notif_id }}"
+                              else:
+                                - action: system_log.write
+                                  data:
+                                    logger: ramses_schedule_card.blueprint
+                                    level: warning
+                                    message: "RAMSES overlay failed after {{ max_attempts }} attempt(s): {{ failed_action }} on {{ failed_entity }} was not confirmed over RF."
+                                - if:
+                                    - condition: template
+                                      value_template: "{{ notify_on_failure }}"
+                                  then:
+                                    - action: persistent_notification.create
+                                      data:
+                                        notification_id: "{{ notif_id }}"
+                                        title: "RAMSES Schedule Overlay RF Warning"
+                                        message: "Failed to confirm {{ failed_action }} on {{ target_entity }} after {{ max_attempts }} attempt(s). Check RAMSES RF reception."
+                                - sequence: !input on_failure_action
+                    - conditions:
+                        - condition: template
+                          value_template: "{{ not is_dhw }}"
+                      sequence:
+                        - if:
+                            - condition: template
+                              value_template: "{{ payload.get('temp') is not none and end_local != '' }}"
+                          then:
+                            - repeat:
+                                sequence:
+                                  - if:
+                                      - condition: template
+                                        value_template: "{{ repeat.index > 1 }}"
+                                    then:
+                                      - delay:
+                                          seconds: "{{ (retry_base_delay | int(10)) * (2 ** (repeat.index - 2)) }}"
+                                  - action: ramses_cc.set_zone_mode
+                                    continue_on_error: true
+                                    target:
+                                      entity_id: "{{ target_entity }}"
+                                    data:
+                                      mode: temporary_override
+                                      setpoint: "{{ payload.temp | float }}"
+                                      until: "{{ end_local }}"
+                                  - wait_template: >-
+                                      {% set m = (state_attr(target_entity, 'mode') or {}).get('mode') %}
+                                      {{ m == 'temporary_override' }}
+                                    timeout:
+                                      seconds: "{{ confirm_timeout | int(10) }}"
+                                    continue_on_timeout: true
+                                until:
+                                  - condition: template
+                                    value_template: >-
+                                      {% set dt = as_datetime(trigger.calendar_event.end) %}
+                                      {% set m = (state_attr(target_entity, 'mode') or {}).get('mode') %}
+                                      {{ m == 'temporary_override' or repeat.index >= (max_attempts | int) or (dt is not none and now() >= dt) }}
+                            - variables:
+                                zone_mode_ok: >-
+                                  {% set m = (state_attr(target_entity, 'mode') or {}).get('mode') %}
+                                  {{ m == 'temporary_override' }}
+                                failed_entity: "{{ target_entity }}"
+                                failed_action: "set_zone_mode ({{ payload.temp }}°C)"
+                            - if:
+                                - condition: template
+                                  value_template: "{{ zone_mode_ok }}"
+                              then:
+                                - action: persistent_notification.dismiss
+                                  data:
+                                    notification_id: "{{ notif_id }}"
+                              else:
+                                - action: system_log.write
+                                  data:
+                                    logger: ramses_schedule_card.blueprint
+                                    level: warning
+                                    message: "RAMSES overlay failed after {{ max_attempts }} attempt(s): {{ failed_action }} on {{ failed_entity }} was not confirmed over RF."
+                                - if:
+                                    - condition: template
+                                      value_template: "{{ notify_on_failure }}"
+                                  then:
+                                    - action: persistent_notification.create
+                                      data:
+                                        notification_id: "{{ notif_id }}"
+                                        title: "RAMSES Schedule Overlay RF Warning"
+                                        message: "Failed to confirm {{ failed_action }} on {{ target_entity }} after {{ max_attempts }} attempt(s). Check RAMSES RF reception."
+                                - sequence: !input on_failure_action
       - conditions:
           - condition: trigger
             id: end
@@ -104,44 +334,210 @@ actions:
               duration:
                 minutes: 1
             response_variable: active_cal
-          - variables:
-              has_overlapping_event: >-
-                {% set evs = active_cal.get(cal_entity, {}).get('events', []) %}
-                {% set ns = namespace(found=false) %}
-                {% for ev in evs %}
-                  {% set p = ev.get('description', '{}') | from_json({}) %}
-                  {% if p is mapping and p.get('entity') == target_entity %}
-                    {% set ns.found = true %}
-                  {% endif %}
-                {% endfor %}
-                {{ ns.found }}
-          - if:
-              - condition: template
-                value_template: "{{ not has_overlapping_event }}"
-            then:
-              - choose:
-                  - conditions:
-                      - condition: template
-                        value_template: "{{ is_dhw }}"
-                    sequence:
-                      - if:
-                          - condition: template
-                            value_template: "{{ payload.get('restore_temp') is not none and has_dhw_params }}"
-                        then:
-                          - action: ramses_cc.set_dhw_params
-                            target:
-                              entity_id: "{{ target_entity }}"
-                            data:
-                              setpoint: "{{ payload.restore_temp | float }}"
-                              overrun: "{{ dhw_overrun | int }}"
-                              differential: "{{ dhw_differential | float }}"
-                      - action: ramses_cc.reset_dhw_mode
-                        target:
-                          entity_id: "{{ target_entity }}"
-                  - conditions:
-                      - condition: template
-                        value_template: "{{ not is_dhw }}"
-                    sequence:
-                      - action: ramses_cc.reset_zone_mode
-                        target:
-                          entity_id: "{{ target_entity }}"
+          - repeat:
+              for_each: "{{ target_entities }}"
+              sequence:
+                - variables:
+                    target_entity: "{{ repeat.item }}"
+                    zone_idx: "{{ repeat.index }}"
+                    is_dhw: "{{ target_entity.startswith('water_heater.') }}"
+                    notif_id: "ramses_overlay_err_{{ target_entity | replace('.', '_') }}"
+                    dhw_config: >-
+                      {% set params = state_attr(target_entity, 'params') %}
+                      {{ params.get('config') if params is mapping and params.get('config') is mapping else {} }}
+                    dhw_overrun: "{{ dhw_config.get('overrun') if dhw_config is mapping else none }}"
+                    dhw_differential: "{{ dhw_config.get('differential') if dhw_config is mapping else none }}"
+                    has_dhw_params: "{{ dhw_overrun is not none and dhw_differential is not none }}"
+                    has_overlapping_event: >-
+                      {% set evs = active_cal.get(cal_entity, {}).get('events', []) %}
+                      {% set ns = namespace(found=false) %}
+                      {% for ev in evs %}
+                        {% set p = ev.get('description', '{}') | from_json({}) %}
+                        {% if p is mapping %}
+                          {% if p.get('entity') == target_entity %}
+                            {% set ns.found = true %}
+                          {% elif p.get('entities') is iterable and p.get('entities') is not string and target_entity in p.get('entities') %}
+                            {% set ns.found = true %}
+                          {% endif %}
+                        {% endif %}
+                      {% endfor %}
+                      {{ ns.found }}
+                - if:
+                    - condition: template
+                      value_template: "{{ zone_idx | int > 1 and zone_pace | int > 0 }}"
+                  then:
+                    - delay:
+                        seconds: "{{ zone_pace | int }}"
+                - if:
+                    - condition: template
+                      value_template: "{{ not has_overlapping_event }}"
+                  then:
+                    - choose:
+                        - conditions:
+                            - condition: template
+                              value_template: "{{ is_dhw }}"
+                          sequence:
+                            - if:
+                                - condition: template
+                                  value_template: "{{ payload.get('restore_temp') is not none and has_dhw_params }}"
+                              then:
+                                - repeat:
+                                    sequence:
+                                      - if:
+                                          - condition: template
+                                            value_template: "{{ repeat.index > 1 }}"
+                                        then:
+                                          - delay:
+                                              seconds: "{{ (retry_base_delay | int(10)) * (2 ** (repeat.index - 2)) }}"
+                                      - action: ramses_cc.set_dhw_params
+                                        continue_on_error: true
+                                        target:
+                                          entity_id: "{{ target_entity }}"
+                                        data:
+                                          setpoint: "{{ payload.restore_temp | float }}"
+                                          overrun: "{{ dhw_overrun | int }}"
+                                          differential: "{{ dhw_differential | float }}"
+                                      - wait_template: >-
+                                          {% set cur_sp = ((state_attr(target_entity, 'params') or {}).get('config') or {}).get('setpoint') %}
+                                          {{ cur_sp is not none and (cur_sp | float(-999) == payload.restore_temp | float) }}
+                                        timeout:
+                                          seconds: "{{ confirm_timeout | int(10) }}"
+                                        continue_on_timeout: true
+                                    until:
+                                      - condition: template
+                                        value_template: >-
+                                          {% set cur_sp = ((state_attr(target_entity, 'params') or {}).get('config') or {}).get('setpoint') %}
+                                          {{ (cur_sp is not none and (cur_sp | float(-999) == payload.restore_temp | float)) or repeat.index >= (max_attempts | int) }}
+                                - variables:
+                                    dhw_restore_ok: >-
+                                      {% set cur_sp = ((state_attr(target_entity, 'params') or {}).get('config') or {}).get('setpoint') %}
+                                      {{ cur_sp is not none and (cur_sp | float(-999) == payload.restore_temp | float) }}
+                                    failed_entity: "{{ target_entity }}"
+                                    failed_action: "set_dhw_params restore ({{ payload.restore_temp }}°C)"
+                                - if:
+                                    - condition: template
+                                      value_template: "{{ not dhw_restore_ok }}"
+                                  then:
+                                    - action: system_log.write
+                                      data:
+                                        logger: ramses_schedule_card.blueprint
+                                        level: warning
+                                        message: "RAMSES overlay failed after {{ max_attempts }} attempt(s): {{ failed_action }} on {{ failed_entity }} was not confirmed over RF."
+                                    - if:
+                                        - condition: template
+                                          value_template: "{{ notify_on_failure }}"
+                                      then:
+                                        - action: persistent_notification.create
+                                          data:
+                                            notification_id: "{{ notif_id }}"
+                                            title: "RAMSES Schedule Overlay RF Warning"
+                                            message: "Failed to confirm {{ failed_action }} on {{ target_entity }} after {{ max_attempts }} attempt(s). Check RAMSES RF reception."
+                                    - sequence: !input on_failure_action
+                            - repeat:
+                                sequence:
+                                  - if:
+                                      - condition: template
+                                        value_template: "{{ repeat.index > 1 }}"
+                                    then:
+                                      - delay:
+                                          seconds: "{{ (retry_base_delay | int(10)) * (2 ** (repeat.index - 2)) }}"
+                                  - action: ramses_cc.reset_dhw_mode
+                                    continue_on_error: true
+                                    target:
+                                      entity_id: "{{ target_entity }}"
+                                  - wait_template: >-
+                                      {% set m = (state_attr(target_entity, 'mode') or (state_attr(target_entity, 'params') or {}).get('mode') or {}).get('mode') %}
+                                      {{ m == 'follow_schedule' }}
+                                    timeout:
+                                      seconds: "{{ confirm_timeout | int(10) }}"
+                                    continue_on_timeout: true
+                                until:
+                                  - condition: template
+                                    value_template: >-
+                                      {% set m = (state_attr(target_entity, 'mode') or (state_attr(target_entity, 'params') or {}).get('mode') or {}).get('mode') %}
+                                      {{ m == 'follow_schedule' or repeat.index >= (max_attempts | int) }}
+                            - variables:
+                                dhw_reset_ok: >-
+                                  {% set m = (state_attr(target_entity, 'mode') or (state_attr(target_entity, 'params') or {}).get('mode') or {}).get('mode') %}
+                                  {{ m == 'follow_schedule' }}
+                                failed_entity: "{{ target_entity }}"
+                                failed_action: "reset_dhw_mode"
+                            - if:
+                                - condition: template
+                                  value_template: "{{ dhw_reset_ok }}"
+                              then:
+                                - action: persistent_notification.dismiss
+                                  data:
+                                    notification_id: "{{ notif_id }}"
+                              else:
+                                - action: system_log.write
+                                  data:
+                                    logger: ramses_schedule_card.blueprint
+                                    level: warning
+                                    message: "RAMSES overlay failed after {{ max_attempts }} attempt(s): {{ failed_action }} on {{ failed_entity }} was not confirmed over RF."
+                                - if:
+                                    - condition: template
+                                      value_template: "{{ notify_on_failure }}"
+                                  then:
+                                    - action: persistent_notification.create
+                                      data:
+                                        notification_id: "{{ notif_id }}"
+                                        title: "RAMSES Schedule Overlay RF Warning"
+                                        message: "Failed to confirm {{ failed_action }} on {{ target_entity }} after {{ max_attempts }} attempt(s). Check RAMSES RF reception."
+                                - sequence: !input on_failure_action
+                        - conditions:
+                            - condition: template
+                              value_template: "{{ not is_dhw }}"
+                          sequence:
+                            - repeat:
+                                sequence:
+                                  - if:
+                                      - condition: template
+                                        value_template: "{{ repeat.index > 1 }}"
+                                    then:
+                                      - delay:
+                                          seconds: "{{ (retry_base_delay | int(10)) * (2 ** (repeat.index - 2)) }}"
+                                  - action: ramses_cc.reset_zone_mode
+                                    continue_on_error: true
+                                    target:
+                                      entity_id: "{{ target_entity }}"
+                                  - wait_template: >-
+                                      {% set m = (state_attr(target_entity, 'mode') or {}).get('mode') %}
+                                      {{ m == 'follow_schedule' }}
+                                    timeout:
+                                      seconds: "{{ confirm_timeout | int(10) }}"
+                                    continue_on_timeout: true
+                                until:
+                                  - condition: template
+                                    value_template: >-
+                                      {% set m = (state_attr(target_entity, 'mode') or {}).get('mode') %}
+                                      {{ m == 'follow_schedule' or repeat.index >= (max_attempts | int) }}
+                            - variables:
+                                zone_reset_ok: >-
+                                  {% set m = (state_attr(target_entity, 'mode') or {}).get('mode') %}
+                                  {{ m == 'follow_schedule' }}
+                                failed_entity: "{{ target_entity }}"
+                                failed_action: "reset_zone_mode"
+                            - if:
+                                - condition: template
+                                  value_template: "{{ zone_reset_ok }}"
+                              then:
+                                - action: persistent_notification.dismiss
+                                  data:
+                                    notification_id: "{{ notif_id }}"
+                              else:
+                                - action: system_log.write
+                                  data:
+                                    logger: ramses_schedule_card.blueprint
+                                    level: warning
+                                    message: "RAMSES overlay failed after {{ max_attempts }} attempt(s): {{ failed_action }} on {{ failed_entity }} was not confirmed over RF."
+                                - if:
+                                    - condition: template
+                                      value_template: "{{ notify_on_failure }}"
+                                  then:
+                                    - action: persistent_notification.create
+                                      data:
+                                        notification_id: "{{ notif_id }}"
+                                        title: "RAMSES Schedule Overlay RF Warning"
+                                        message: "Failed to confirm {{ failed_action }} on {{ target_entity }} after {{ max_attempts }} attempt(s). Check RAMSES RF reception."
+                                - sequence: !input on_failure_action

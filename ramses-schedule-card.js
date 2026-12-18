@@ -1,5 +1,5 @@
 /**
- * RAMSES Schedule Card (ramses-schedule-card) v0.4.3
+ * RAMSES Schedule Card (ramses-schedule-card) v0.5.0
  * Generic, zero-dependency Home Assistant Lovelace card for Honeywell Evohome /
  * RAMSES-II controllers via `ramses_cc`:
  * - Single-zone (`entity:`) or Multi-zone (`entities: [...]`) support
@@ -10,7 +10,7 @@
  * - Multi-language i18n (en, nl, de, fr) & automatic °C / °F conversion.
  */
 
-export const CARD_VERSION = "0.4.3";
+export const CARD_VERSION = "0.5.0";
 const RRULE_DAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
 
 export const I18N = {
@@ -51,6 +51,9 @@ export const I18N = {
     mergedDraftMsg: "Merged compatible HA slots into draft. Review and click Save to Evohome.",
     disabledHaMsg: "Paused HA overlays — now editing Evohome schedule directly.",
     clashBadge: "⚠ Overlaps {time}",
+    applyToZones: "Apply to zones", allZones: "All zones", sharedZonesBadge: "{n} zones",
+    multiZoneClash: "{zone} overlaps Evohome switchpoint at {time}",
+    multiZoneBlueprintHint: "Multi-zone overlays require the latest runner Blueprint (Re-import in HA → Blueprints).",
     boostTitle: "Quick Boost", boostTarget: "Boost temp", resumeSchedule: "Resume Schedule",
     overrideUntil: "Override active until {time}", overridePerm: "Permanent override active",
     followingSchedule: "Following schedule", boostedOk: "Boosted for {dur}", resumedOk: "Resumed Evohome schedule",
@@ -92,6 +95,9 @@ export const I18N = {
     mergedDraftMsg: "Compatibele HA-slots samengevoegd in concept. Controleer en sla op naar Evohome.",
     disabledHaMsg: "HA-overlays gepauzeerd — je bewerkt nu het Evohome-schema.",
     clashBadge: "⚠ Overlapt {time}",
+    applyToZones: "Toepassen op zones", allZones: "Alle zones", sharedZonesBadge: "{n} zones",
+    multiZoneClash: "{zone} overlapt Evohome-schakelpunt om {time}",
+    multiZoneBlueprintHint: "Multi-zone overlays vereisen de nieuwste runner Blueprint (Opnieuw importeren in HA → Blueprints).",
     boostTitle: "Snel boosten", boostTarget: "Boosttemp", resumeSchedule: "Schema hervatten",
     overrideUntil: "Overschrijving actief tot {time}", overridePerm: "Permanente overschrijving actief",
     followingSchedule: "Volgt schema", boostedOk: "Geboost voor {dur}", resumedOk: "Evohome-schema hervat",
@@ -133,6 +139,9 @@ export const I18N = {
     mergedDraftMsg: "Kompatible HA-Slots in Entwurf übernommen. Prüfen und auf Evohome speichern.",
     disabledHaMsg: "HA-Overlays pausiert — direkte Evohome-Bearbeitung aktiv.",
     clashBadge: "⚠ Überschneidet {time}",
+    applyToZones: "Auf Zonen anwenden", allZones: "Alle Zonen", sharedZonesBadge: "{n} Zonen",
+    multiZoneClash: "{zone} überschneidet Evohome-Schaltpunkt um {time}",
+    multiZoneBlueprintHint: "Multi-Zonen-Overlays erfordern den neuesten Runner-Blueprint (In HA → Blueprints erneut importieren).",
     boostTitle: "Schnell-Boost", boostTarget: "Boost-Temp", resumeSchedule: "Zeitplan fortsetzen",
     overrideUntil: "Übersteuerung aktiv bis {time}", overridePerm: "Dauerhafte Übersteuerung aktiv",
     followingSchedule: "Folgt Zeitplan", boostedOk: "Geboostet für {dur}", resumedOk: "Evohome-Zeitplan fortgesetzt",
@@ -174,6 +183,9 @@ export const I18N = {
     mergedDraftMsg: "Points HA fusionnés dans le brouillon. Vérifiez et enregistrez sur Evohome.",
     disabledHaMsg: "Surcouches HA en pause — édition directe d'Evohome.",
     clashBadge: "⚠ Chevauche {time}",
+    applyToZones: "Appliquer aux zones", allZones: "Toutes les zones", sharedZonesBadge: "{n} zones",
+    multiZoneClash: "{zone} chevauche le point Evohome à {time}",
+    multiZoneBlueprintHint: "Les surcouches multi-zones nécessitent le dernier Blueprint (Réimporter dans HA → Blueprints).",
     boostTitle: "Boost rapide", boostTarget: "Temp. boost", resumeSchedule: "Reprendre programme",
     overrideUntil: "Forçage actif jusqu'à {time}", overridePerm: "Forçage permanent actif",
     followingSchedule: "Suit le programme", boostedOk: "Boosté pour {dur}", resumedOk: "Programme Evohome repris",
@@ -252,6 +264,16 @@ export async function callRfWithRetry(fn, opts = {}) {
       if (retryDelayMs > 0) await new Promise((r) => setTimeout(r, retryDelayMs));
     }
   }
+}
+
+export function parseOverlayTargets(meta) {
+  if (!meta || typeof meta !== "object") return [];
+  if (Array.isArray(meta.entities)) {
+    const clean = meta.entities.filter((e) => typeof e === "string" && e.length > 0);
+    if (clean.length > 0) return [...new Set(clean)];
+  }
+  if (typeof meta.entity === "string" && meta.entity.length > 0) return [meta.entity];
+  return [];
 }
 
 export function entityTempToC(val, hass) {
@@ -391,6 +413,7 @@ export class RamsesScheduleCard extends HTMLElement {
       days: new Set([dayIdx]), recPreset: "weekly", customInterval: 2, customUnit: "WEEKLY",
       endsMode: "never", endsDate: "", endsCount: 10, tempC: 20.0, dhwMode: "on",
       useDhwTemp: true, dhwTempC: dhwSp, restoreDhwTempC: dhwSp,
+      zones: new Set(this._activeEntity ? [this._activeEntity] : []),
     };
   }
   setConfig(config) {
@@ -492,6 +515,48 @@ export class RamsesScheduleCard extends HTMLElement {
       if (Array.isArray(evs)) { this._calendarEvents = evs; this._render(); }
     } catch (_) {} finally { this._fetchingCal = false; }
   }
+  _heatingZones() {
+    return this._entities
+      .filter((item) => !String(item.entity || "").startsWith("water_heater."))
+      .map((item) => {
+        const st = this._hass?.states?.[item.entity];
+        return { entity: item.entity, label: item.name || st?.attributes?.friendly_name || item.entity };
+      });
+  }
+  _findMultiZoneClashes(f) {
+    if (!this._hass || this._isDhw() || !(f.zones instanceof Set) || f.zones.size === 0) return [];
+    const startMin = timeToMinutes(f.start || "20:00");
+    const stopRaw = timeToMinutes(f.stop || "21:00");
+    const stopMin = stopRaw > startMin ? stopRaw : null;
+    let checkDays = [this._selectedDay];
+    if (f.recPreset === "daily" || (f.recPreset === "custom" && f.customUnit === "DAILY")) checkDays = [0, 1, 2, 3, 4, 5, 6];
+    else if ((f.recPreset === "weekly" || (f.recPreset === "custom" && f.customUnit === "WEEKLY")) && f.days?.size > 0) checkDays = [...f.days];
+    else if (f.startDate) {
+      const d = new Date(`${f.startDate}T12:00:00`);
+      if (!isNaN(d.getTime())) checkDays = [(d.getDay() + 6) % 7];
+    }
+    const labelMap = new Map(this._heatingZones().map((z) => [z.entity, z.label]));
+    const warnings = [];
+    for (const ent of f.zones) {
+      const rawSched = this._hass.states?.[ent]?.attributes?.schedule;
+      if (!Array.isArray(rawSched)) continue;
+      const sched = this._normalizeSchedule(rawSched);
+      let hitTime = null;
+      for (const dayIdx of checkDays) {
+        const sps = sched?.[dayIdx]?.switchpoints || [];
+        const clash = sps.find((sp) => {
+          const m = timeToMinutes(sp.time_of_day);
+          return m === startMin || (stopMin != null && m > startMin && m < stopMin);
+        });
+        if (clash) { hitTime = clash.time_of_day; break; }
+      }
+      if (hitTime) {
+        const zoneLabel = labelMap.get(ent) || this._hass.states?.[ent]?.attributes?.friendly_name || ent;
+        warnings.push(this._t("multiZoneClash", { zone: zoneLabel, time: hitTime }));
+      }
+    }
+    return warnings;
+  }
   _getHaOverlays() {
     if (!this._hass || !this._activeEntity) return [];
     const target = this._activeEntity, isDhw = this._isDhw(), runnerOn = this._isRunnerActive(), byUid = new Map();
@@ -499,7 +564,8 @@ export class RamsesScheduleCard extends HTMLElement {
       const dtStart = ev?.start?.dateTime, dtEnd = ev?.end?.dateTime;
       if (!dtStart || !dtEnd) continue;
       let meta; try { meta = JSON.parse(ev.description || "{}"); } catch (_) { continue; }
-      if (!meta || meta.entity !== target) continue;
+      const targets = parseOverlayTargets(meta);
+      if (!targets.includes(target)) continue;
       const uid = ev.uid || `${ev.summary}-${dtStart}`;
       if (byUid.has(uid)) continue;
       const sDate = new Date(dtStart), eDate = new Date(dtEnd);
@@ -511,7 +577,7 @@ export class RamsesScheduleCard extends HTMLElement {
       const tempC = meta.temp != null ? Number(meta.temp) : null, restoreTempC = meta.restore_temp != null ? Number(meta.restore_temp) : null;
       const enabled = isDhw ? meta.mode !== "off" : null;
       const isSimpleWeekly = parsed.freq === "WEEKLY" && parsed.interval === 1 && !parsed.until && !parsed.count;
-      byUid.set(uid, { id: uid, uid, recurrence_id: ev.recurrence_id || null, rrule: ev.rrule || null, startDate: toDateYmd(sDate), source: "calendar", name: ev.summary || "HA Overlay", recurrence: formatRruleBadge(ev.rrule, (k) => this._t(k)), active: runnerOn, days, slots: [{ startMin, stopMin, startStr, stopStr, tempC, restoreTempC, enabled, hasDhwTemp: isDhw && tempC != null, canPushToEvohome: isSimpleWeekly && (isDhw ? enabled != null : tempC != null) }] });
+      byUid.set(uid, { id: uid, uid, entities: targets, recurrence_id: ev.recurrence_id || null, rrule: ev.rrule || null, startDate: toDateYmd(sDate), source: "calendar", name: ev.summary || "HA Overlay", recurrence: formatRruleBadge(ev.rrule, (k) => this._t(k)), active: runnerOn, days, slots: [{ startMin, stopMin, startStr, stopStr, tempC, restoreTempC, enabled, hasDhwTemp: isDhw && tempC != null, canPushToEvohome: isSimpleWeekly && (isDhw ? enabled != null : tempC != null) }] });
     }
     return [...byUid.values()];
   }
@@ -655,7 +721,7 @@ export class RamsesScheduleCard extends HTMLElement {
     }
     const dhwSp = this._currentDhwSetpointC();
     this._editingEvent = ov;
-    this._overlayForm = { name: ov.name || "", startDate: ov.startDate || nextDateForWeekday(this._selectedDay), start: sl.startStr || "20:00", stop: sl.stopStr || "21:00", days: new Set(ov.days), recPreset, customInterval: p.interval || 1, customUnit: p.freq || "WEEKLY", endsMode: p.until ? "on" : p.count ? "after" : "never", endsDate: p.until || "", endsCount: p.count || 10, tempC: sl.tempC ?? 20.0, dhwMode: sl.enabled === false ? "off" : "on", useDhwTemp: Boolean(sl.hasDhwTemp && sl.tempC != null), dhwTempC: sl.tempC ?? dhwSp, restoreDhwTempC: sl.restoreTempC ?? dhwSp };
+    this._overlayForm = { name: ov.name || "", startDate: ov.startDate || nextDateForWeekday(this._selectedDay), start: sl.startStr || "20:00", stop: sl.stopStr || "21:00", days: new Set(ov.days), recPreset, customInterval: p.interval || 1, customUnit: p.freq || "WEEKLY", endsMode: p.until ? "on" : p.count ? "after" : "never", endsDate: p.until || "", endsCount: p.count || 10, tempC: sl.tempC ?? 20.0, dhwMode: sl.enabled === false ? "off" : "on", useDhwTemp: Boolean(sl.hasDhwTemp && sl.tempC != null), dhwTempC: sl.tempC ?? dhwSp, restoreDhwTempC: sl.restoreTempC ?? dhwSp, zones: new Set(ov.entities && ov.entities.length > 0 ? ov.entities : [this._activeEntity]) };
     this._showOverlayForm = true; this._showSwitchDialog = false; this._render();
   }
   async _deleteCalendarOverlay(uid) {
@@ -675,9 +741,21 @@ export class RamsesScheduleCard extends HTMLElement {
     if (timeToMinutes(stop) <= timeToMinutes(start)) stop = minutesToTime(Math.min(1430, timeToMinutes(start) + 30));
     const rrule = buildRrule(f);
     const includeDhwTemp = f.dhwMode === "on" && f.useDhwTemp;
-    const meta = this._isDhw()
-      ? { entity: this._activeEntity, mode: f.dhwMode, ...(includeDhwTemp ? { temp: Number(f.dhwTempC), restore_temp: Number(f.restoreDhwTempC) } : {}) }
-      : { entity: this._activeEntity, temp: Number(f.tempC) };
+    let meta;
+    if (this._isDhw()) {
+      meta = { entity: this._activeEntity, mode: f.dhwMode, ...(includeDhwTemp ? { temp: Number(f.dhwTempC), restore_temp: Number(f.restoreDhwTempC) } : {}) };
+    } else {
+      const configuredOrder = this._heatingZones().map((z) => z.entity);
+      const selectedSet = f.zones instanceof Set && f.zones.size > 0 ? f.zones : new Set([this._activeEntity]);
+      const orderedZones = [
+        ...configuredOrder.filter((e) => selectedSet.has(e)),
+        ...[...selectedSet].filter((e) => !configuredOrder.includes(e)),
+      ];
+      const targetZones = orderedZones.length > 0 ? orderedZones : [this._activeEntity];
+      meta = targetZones.length > 1
+        ? { entities: targetZones, temp: Number(f.tempC) }
+        : { entity: targetZones[0], temp: Number(f.tempC) };
+    }
     const defaultSummary = this._isDhw() ? `DHW ${f.dhwMode.toUpperCase()}${includeDhwTemp ? ` ${this._formatTemp(f.dhwTempC, 0)}` : ""}` : `${this._formatTemp(f.tempC)} Boost`;
     const eventObj = { summary: (f.name || "").trim() || defaultSummary, description: JSON.stringify(meta), dtstart: `${f.startDate}T${start}:00`, dtend: `${f.startDate}T${stop}:00`, ...(rrule ? { rrule } : {}) };
     this._busy = "overlay"; this._render();
@@ -833,6 +911,9 @@ export class RamsesScheduleCard extends HTMLElement {
       .badge{font-size:10px;font-weight:600;padding:2px 6px;border-radius:999px;text-transform:uppercase;letter-spacing:.02em}
       .badge.evo{background:rgba(148,163,184,.2);color:var(--secondary-text-color)}.badge.ha{background:rgba(168,85,247,.22);color:#c084fc}
       .badge.rec{background:rgba(59,130,246,.18);color:#60a5fa;text-transform:none}.badge.clash{background:rgba(245,158,11,.22);color:#fbbf24;text-transform:none}
+      .badge.zones{background:rgba(3,169,244,.2);color:#38bdf8;text-transform:none}
+      .clash-warn{font-size:11px;color:#fbbf24;margin-top:6px;line-height:1.35}
+      .hint-note{font-size:11px;color:var(--secondary-text-color);margin-top:4px;line-height:1.35}
       .ov-label{font-size:12px;color:var(--secondary-text-color);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:140px}
       input[type="time"],input[type="text"],input[type="date"],input[type="number"],select{background:var(--card-background-color,transparent);color:var(--primary-text-color);border:1px solid var(--divider-color,rgba(128,128,128,.3));border-radius:6px;padding:5px 7px;font-size:13px;font-weight:500;font-family:inherit}
       input[type="number"]{width:62px;text-align:center}.time-ro{font-size:13px;font-weight:600;white-space:nowrap}
@@ -916,7 +997,8 @@ export class RamsesScheduleCard extends HTMLElement {
             const tempText = slot.tempC != null ? (slot.restoreTempC != null && slot.restoreTempC !== slot.tempC ? `${this._formatTemp(slot.tempC, 0)}→${this._formatTemp(slot.restoreTempC, 0)}` : this._formatTemp(slot.tempC, 0)) : "";
             valHtml = `${statePill}${tempText ? `<span class="temp-chip">${escapeHtml(tempText)}</span>` : ""}`;
           } else if (slot.tempC != null) valHtml = `<span class="temp-val">${this._formatTemp(slot.tempC)}</span>`;
-          return `<div class="slot-row ha-row ${ov.active ? "" : "disabled"}"><div class="slot-left"><span class="time-ro">${escapeHtml(timeRange)}</span><span class="badge ha">${escapeHtml(this._t("haBadge"))}</span>${ov.recurrence ? `<span class="badge rec">${escapeHtml(ov.recurrence)}</span>` : ""}${clashSp ? `<span class="badge clash">${escapeHtml(this._t("clashBadge", { time: clashSp.time_of_day }))}</span>` : ""}<span class="ov-label" title="${escapeHtml(ov.name)}">${escapeHtml(ov.name)}</span></div><div class="slot-right">${valHtml}<button class="icon-btn" data-edit-ov="${escapeHtml(ov.uid)}" title="Edit">✎</button><button class="del-btn" data-del-ov="${escapeHtml(ov.uid)}" title="Delete">✕</button></div></div>`;
+          const zonesBadge = ov.entities && ov.entities.length > 1 ? `<span class="badge zones" title="${escapeHtml(ov.entities.join(", "))}">${escapeHtml(this._t("sharedZonesBadge", { n: ov.entities.length }))}</span>` : "";
+          return `<div class="slot-row ha-row ${ov.active ? "" : "disabled"}"><div class="slot-left"><span class="time-ro">${escapeHtml(timeRange)}</span><span class="badge ha">${escapeHtml(this._t("haBadge"))}</span>${ov.recurrence ? `<span class="badge rec">${escapeHtml(ov.recurrence)}</span>` : ""}${zonesBadge}${clashSp ? `<span class="badge clash">${escapeHtml(this._t("clashBadge", { time: clashSp.time_of_day }))}</span>` : ""}<span class="ov-label" title="${escapeHtml(ov.name)}">${escapeHtml(ov.name)}</span></div><div class="slot-right">${valHtml}<button class="icon-btn" data-edit-ov="${escapeHtml(ov.uid)}" title="Edit">✎</button><button class="del-btn" data-del-ov="${escapeHtml(ov.uid)}" title="Delete">✕</button></div></div>`;
         }).join("");
       } else {
         slotsHtml = daySps.map((spItem, idx) => {
@@ -942,7 +1024,17 @@ export class RamsesScheduleCard extends HTMLElement {
         const customRecHtml = f.recPreset === "custom"
           ? `<div class="custom-box"><div class="form-field"><span>${escapeHtml(this._t("repeatsEvery"))}</span><div class="btn-row" style="margin-top:2px"><input type="number" id="ov-interval" min="1" max="99" value="${f.customInterval}" /><select id="ov-unit"><option value="DAILY" ${f.customUnit === "DAILY" ? "selected" : ""}>${escapeHtml(this._t("unitDay"))}</option><option value="WEEKLY" ${f.customUnit === "WEEKLY" ? "selected" : ""}>${escapeHtml(this._t("unitWeek"))}</option><option value="MONTHLY" ${f.customUnit === "MONTHLY" ? "selected" : ""}>${escapeHtml(this._t("unitMonth"))}</option><option value="YEARLY" ${f.customUnit === "YEARLY" ? "selected" : ""}>${escapeHtml(this._t("unitYear"))}</option></select></div></div>${dayCirclesHtml}<div class="form-field"><span>${escapeHtml(this._t("ends"))}</span><label class="radio-row"><input type="radio" name="ov-ends" value="never" ${f.endsMode === "never" ? "checked" : ""} />${escapeHtml(this._t("endsNever"))}</label><label class="radio-row"><input type="radio" name="ov-ends" value="on" ${f.endsMode === "on" ? "checked" : ""} />${escapeHtml(this._t("endsOn"))} <input type="date" id="ov-ends-date" value="${escapeHtml(f.endsDate)}" ${f.endsMode !== "on" ? "disabled" : ""} /></label><label class="radio-row"><input type="radio" name="ov-ends" value="after" ${f.endsMode === "after" ? "checked" : ""} />${escapeHtml(this._t("endsAfter"))} <input type="number" id="ov-ends-count" min="1" max="999" value="${f.endsCount}" ${f.endsMode !== "after" ? "disabled" : ""} /> ${escapeHtml(this._t("occurrences"))}</label></div></div>`
           : dayCirclesHtml;
-        overlayFormHtml = `<div class="panel"><div class="panel-title">${escapeHtml(isEdit ? this._t("editOverlay") : this._t("addOverlay"))}</div><div class="form-grid"><div class="form-field full"><span>${escapeHtml(this._t("overlayName"))}</span><input type="text" id="ov-name" value="${escapeHtml(f.name)}" placeholder="${isDhw ? "e.g. Legionella 60°C" : "e.g. WFH Boost"}" /></div><div class="form-field full"><span>${escapeHtml(this._t("startDate"))}</span><input type="date" id="ov-date" value="${escapeHtml(f.startDate)}" /></div><div class="form-field"><span>${escapeHtml(this._t("startTime"))}</span><input type="time" id="ov-start" value="${escapeHtml(f.start)}" /></div><div class="form-field"><span>${escapeHtml(this._t("stopTime"))}</span><input type="time" id="ov-stop" value="${escapeHtml(f.stop)}" /></div>${valFields}<div class="form-field full"><span>${escapeHtml(this._t("repeat"))}</span><select id="ov-rec-preset"><option value="none" ${f.recPreset === "none" ? "selected" : ""}>${escapeHtml(this._t("recNone"))}</option><option value="daily" ${f.recPreset === "daily" ? "selected" : ""}>${escapeHtml(this._t("recDaily"))}</option><option value="weekly" ${f.recPreset === "weekly" ? "selected" : ""}>${escapeHtml(this._t("recWeekly"))}</option><option value="monthly" ${f.recPreset === "monthly" ? "selected" : ""}>${escapeHtml(this._t("recMonthly"))}</option><option value="yearly" ${f.recPreset === "yearly" ? "selected" : ""}>${escapeHtml(this._t("recYearly"))}</option><option value="custom" ${f.recPreset === "custom" ? "selected" : ""}>${escapeHtml(this._t("recCustom"))}</option></select></div></div>${customRecHtml}<div class="btn-row"><button class="primary" id="ov-submit" ${this._busy ? "disabled" : ""}>${escapeHtml(this._busy === "overlay" ? this._t("creating") : isEdit ? this._t("update") : this._t("create"))}</button><button id="ov-cancel">${escapeHtml(this._t("cancel"))}</button></div></div>`;
+        const heatingZones = !isDhw ? this._heatingZones() : [];
+        let zonesPickerHtml = "";
+        if (heatingZones.length > 1) {
+          const selZones = f.zones instanceof Set ? f.zones : new Set([this._activeEntity]);
+          const allSelected = heatingZones.every((z) => selZones.has(z.entity));
+          const clashWarnings = this._findMultiZoneClashes(f);
+          const clashHtml = clashWarnings.length > 0 ? `<div class="clash-warn">${clashWarnings.map((w) => `⚠ ${escapeHtml(w)}`).join("<br/>")}</div>` : "";
+          const bpHintHtml = selZones.size > 1 ? `<div class="hint-note">${escapeHtml(this._t("multiZoneBlueprintHint"))}</div>` : "";
+          zonesPickerHtml = `<div class="form-field full" style="margin-top:8px"><span>${escapeHtml(this._t("applyToZones"))}</span><div class="btn-row" style="margin-top:2px"><button id="ov-zones-all" class="chip-btn ${allSelected ? "selected" : ""}">${escapeHtml(this._t("allZones"))}</button>${heatingZones.map((z) => `<button class="chip-btn ${selZones.has(z.entity) ? "selected" : ""}" data-ov-zone="${escapeHtml(z.entity)}">${escapeHtml(z.label)}</button>`).join("")}</div>${clashHtml}${bpHintHtml}</div>`;
+        }
+        overlayFormHtml = `<div class="panel"><div class="panel-title">${escapeHtml(isEdit ? this._t("editOverlay") : this._t("addOverlay"))}</div><div class="form-grid"><div class="form-field full"><span>${escapeHtml(this._t("overlayName"))}</span><input type="text" id="ov-name" value="${escapeHtml(f.name)}" placeholder="${isDhw ? "e.g. Legionella 60°C" : "e.g. WFH Boost"}" /></div><div class="form-field full"><span>${escapeHtml(this._t("startDate"))}</span><input type="date" id="ov-date" value="${escapeHtml(f.startDate)}" /></div><div class="form-field"><span>${escapeHtml(this._t("startTime"))}</span><input type="time" id="ov-start" value="${escapeHtml(f.start)}" /></div><div class="form-field"><span>${escapeHtml(this._t("stopTime"))}</span><input type="time" id="ov-stop" value="${escapeHtml(f.stop)}" /></div>${valFields}<div class="form-field full"><span>${escapeHtml(this._t("repeat"))}</span><select id="ov-rec-preset"><option value="none" ${f.recPreset === "none" ? "selected" : ""}>${escapeHtml(this._t("recNone"))}</option><option value="daily" ${f.recPreset === "daily" ? "selected" : ""}>${escapeHtml(this._t("recDaily"))}</option><option value="weekly" ${f.recPreset === "weekly" ? "selected" : ""}>${escapeHtml(this._t("recWeekly"))}</option><option value="monthly" ${f.recPreset === "monthly" ? "selected" : ""}>${escapeHtml(this._t("recMonthly"))}</option><option value="yearly" ${f.recPreset === "yearly" ? "selected" : ""}>${escapeHtml(this._t("recYearly"))}</option><option value="custom" ${f.recPreset === "custom" ? "selected" : ""}>${escapeHtml(this._t("recCustom"))}</option></select></div></div>${customRecHtml}${zonesPickerHtml}<div class="btn-row"><button class="primary" id="ov-submit" ${this._busy ? "disabled" : ""}>${escapeHtml(this._busy === "overlay" ? this._t("creating") : isEdit ? this._t("update") : this._t("create"))}</button><button id="ov-cancel">${escapeHtml(this._t("cancel"))}</button></div></div>`;
       }
 
       let switchDialogHtml = "";
@@ -987,9 +1079,9 @@ export class RamsesScheduleCard extends HTMLElement {
     r.querySelectorAll("[data-del-ov]").forEach((el) => el.addEventListener("click", () => this._deleteCalendarOverlay(el.dataset.delOv)));
     r.getElementById("btn-add-ov-toggle")?.addEventListener("click", () => { if (this._showOverlayForm && !this._editingEvent) { this._showOverlayForm = false; this._render(); } else this._openAddOverlayForm(); });
     r.getElementById("ov-name")?.addEventListener("input", (e) => { this._overlayForm.name = e.target.value; });
-    r.getElementById("ov-date")?.addEventListener("change", (e) => { this._overlayForm.startDate = e.target.value; });
-    r.getElementById("ov-start")?.addEventListener("change", (e) => { this._overlayForm.start = e.target.value; });
-    r.getElementById("ov-stop")?.addEventListener("change", (e) => { this._overlayForm.stop = e.target.value; });
+    r.getElementById("ov-date")?.addEventListener("change", (e) => { this._overlayForm.startDate = e.target.value; if (!this._isDhw() && this._heatingZones().length > 1) this._render(); });
+    r.getElementById("ov-start")?.addEventListener("change", (e) => { this._overlayForm.start = e.target.value; if (!this._isDhw() && this._heatingZones().length > 1) this._render(); });
+    r.getElementById("ov-stop")?.addEventListener("change", (e) => { this._overlayForm.stop = e.target.value; if (!this._isDhw() && this._heatingZones().length > 1) this._render(); });
     r.getElementById("ov-use-temp")?.addEventListener("change", (e) => { this._overlayForm.useDhwTemp = e.target.checked; this._render(); });
     r.getElementById("ov-rec-preset")?.addEventListener("change", (e) => { this._overlayForm.recPreset = e.target.value; this._render(); });
     r.getElementById("ov-interval")?.addEventListener("change", (e) => { this._overlayForm.customInterval = Math.max(1, parseInt(e.target.value, 10) || 1); });
@@ -1005,6 +1097,22 @@ export class RamsesScheduleCard extends HTMLElement {
     r.getElementById("ov-res-dec")?.addEventListener("click", () => { this._overlayForm.restoreDhwTempC = Math.max(35, this._overlayForm.restoreDhwTempC - 1); this._render(); });
     r.getElementById("ov-res-inc")?.addEventListener("click", () => { this._overlayForm.restoreDhwTempC = Math.min(80, this._overlayForm.restoreDhwTempC + 1); this._render(); });
     r.querySelectorAll("[data-ov-day]").forEach((el) => el.addEventListener("click", () => { const d = Number(el.dataset.ovDay); if (this._overlayForm.days.has(d)) this._overlayForm.days.delete(d); else this._overlayForm.days.add(d); this._render(); }));
+    r.getElementById("ov-zones-all")?.addEventListener("click", () => {
+      const hz = this._heatingZones().map((z) => z.entity);
+      const cur = this._overlayForm.zones instanceof Set ? this._overlayForm.zones : new Set([this._activeEntity]);
+      this._overlayForm.zones = hz.every((e) => cur.has(e)) ? new Set([this._activeEntity]) : new Set(hz);
+      this._render();
+    });
+    r.querySelectorAll("[data-ov-zone]").forEach((el) => el.addEventListener("click", () => {
+      const ent = el.dataset.ovZone;
+      if (!(this._overlayForm.zones instanceof Set)) this._overlayForm.zones = new Set([this._activeEntity]);
+      if (this._overlayForm.zones.has(ent)) {
+        if (this._overlayForm.zones.size > 1) this._overlayForm.zones.delete(ent);
+      } else {
+        this._overlayForm.zones.add(ent);
+      }
+      this._render();
+    }));
     r.getElementById("ov-submit")?.addEventListener("click", () => this._submitOverlayForm());
     r.getElementById("ov-cancel")?.addEventListener("click", () => { this._showOverlayForm = false; this._editingEvent = null; this._render(); });
     r.getElementById("sw-push")?.addEventListener("click", () => this._confirmSwitchToSync(true));
