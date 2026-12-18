@@ -1,5 +1,5 @@
 /**
- * RAMSES Schedule Card (ramses-schedule-card) v0.5.0
+ * RAMSES Schedule Card (ramses-schedule-card) v0.5.1
  * Generic, zero-dependency Home Assistant Lovelace card for Honeywell Evohome /
  * RAMSES-II controllers via `ramses_cc`:
  * - Single-zone (`entity:`) or Multi-zone (`entities: [...]`) support
@@ -10,7 +10,7 @@
  * - Multi-language i18n (en, nl, de, fr) & automatic °C / °F conversion.
  */
 
-export const CARD_VERSION = "0.5.0";
+export const CARD_VERSION = "0.5.1";
 const RRULE_DAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
 
 export const I18N = {
@@ -559,27 +559,49 @@ export class RamsesScheduleCard extends HTMLElement {
   }
   _getHaOverlays() {
     if (!this._hass || !this._activeEntity) return [];
-    const target = this._activeEntity, isDhw = this._isDhw(), runnerOn = this._isRunnerActive(), byUid = new Map();
+    const target = this._activeEntity, isDhw = this._isDhw(), runnerOn = this._isRunnerActive(), byKey = new Map();
     for (const ev of this._calendarEvents) {
       const dtStart = ev?.start?.dateTime, dtEnd = ev?.end?.dateTime;
       if (!dtStart || !dtEnd) continue;
       let meta; try { meta = JSON.parse(ev.description || "{}"); } catch (_) { continue; }
       const targets = parseOverlayTargets(meta);
       if (!targets.includes(target)) continue;
-      const uid = ev.uid || `${ev.summary}-${dtStart}`;
-      if (byUid.has(uid)) continue;
       const sDate = new Date(dtStart), eDate = new Date(dtEnd);
       const startStr = `${String(sDate.getHours()).padStart(2, "0")}:${String(sDate.getMinutes()).padStart(2, "0")}`;
       const stopStr = `${String(eDate.getHours()).padStart(2, "0")}:${String(eDate.getMinutes()).padStart(2, "0")}`;
       const startMin = timeToMinutes(startStr), stopMin = timeToMinutes(stopStr) > startMin ? timeToMinutes(stopStr) : null;
       const parsed = parseRrule(ev.rrule);
-      const days = parsed.freq === "DAILY" ? [0, 1, 2, 3, 4, 5, 6] : parsed.freq === "WEEKLY" && parsed.byday.length > 0 ? parsed.byday : [(sDate.getDay() + 6) % 7];
+      const occDay = (sDate.getDay() + 6) % 7;
+      const occDateYmd = toDateYmd(sDate);
+      const rawUid = ev.uid || null;
+      const baseUid = rawUid ? String(rawUid).replace(/_\d{8}(T\d{6}Z?)?$/, "") : null;
+      const dedupeKey = rawUid && ev.rrule
+        ? `uid:${rawUid}`
+        : baseUid && baseUid !== rawUid
+          ? `base:${baseUid}|${startStr}|${stopStr}`
+          : `sig:${ev.summary || ""}|${ev.description || ""}|${startStr}|${stopStr}|${ev.rrule || ""}`;
+      if (byKey.has(dedupeKey)) {
+        const existing = byKey.get(dedupeKey);
+        if (!existing.days.includes(occDay)) existing.days.push(occDay);
+        existing._occDates.add(occDateYmd);
+        continue;
+      }
+      const uid = rawUid || `${ev.summary}-${dtStart}`;
+      const days = parsed.freq === "DAILY" ? [0, 1, 2, 3, 4, 5, 6] : parsed.freq === "WEEKLY" && parsed.byday.length > 0 ? [...parsed.byday] : [occDay];
       const tempC = meta.temp != null ? Number(meta.temp) : null, restoreTempC = meta.restore_temp != null ? Number(meta.restore_temp) : null;
       const enabled = isDhw ? meta.mode !== "off" : null;
       const isSimpleWeekly = parsed.freq === "WEEKLY" && parsed.interval === 1 && !parsed.until && !parsed.count;
-      byUid.set(uid, { id: uid, uid, entities: targets, recurrence_id: ev.recurrence_id || null, rrule: ev.rrule || null, startDate: toDateYmd(sDate), source: "calendar", name: ev.summary || "HA Overlay", recurrence: formatRruleBadge(ev.rrule, (k) => this._t(k)), active: runnerOn, days, slots: [{ startMin, stopMin, startStr, stopStr, tempC, restoreTempC, enabled, hasDhwTemp: isDhw && tempC != null, canPushToEvohome: isSimpleWeekly && (isDhw ? enabled != null : tempC != null) }] });
+      byKey.set(dedupeKey, { id: uid, uid, entities: targets, recurrence_id: ev.recurrence_id || null, rrule: ev.rrule || null, startDate: occDateYmd, source: "calendar", name: ev.summary || "HA Overlay", recurrence: formatRruleBadge(ev.rrule, (k) => this._t(k)), active: runnerOn, days, _occDates: new Set([occDateYmd]), slots: [{ startMin, stopMin, startStr, stopStr, tempC, restoreTempC, enabled, hasDhwTemp: isDhw && tempC != null, canPushToEvohome: isSimpleWeekly && (isDhw ? enabled != null : tempC != null) }] });
     }
-    return [...byUid.values()];
+    return [...byKey.values()].map((ov) => {
+      const occCount = ov._occDates.size;
+      ov.days.sort((a, b) => a - b);
+      if (!ov.rrule && occCount > 1) {
+        ov.recurrence = ov.days.length === 7 ? this._t("dailyBadge") : this._t("weeklyBadge");
+      }
+      delete ov._occDates;
+      return ov;
+    });
   }
   _isDayDirty(dayIdx) { return this._controllerSchedule && this._draftSchedule && JSON.stringify(this._controllerSchedule[dayIdx]) !== JSON.stringify(this._draftSchedule[dayIdx]); }
   _dirtyDayCount() { let c = 0; for (let i = 0; i < 7; i++) if (this._isDayDirty(i)) c++; return c; }
