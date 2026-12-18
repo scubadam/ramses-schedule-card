@@ -589,6 +589,71 @@ describe("RamsesScheduleCard component integration", () => {
       })
     );
   });
+
+  it("deduplicates expanded recurring calendar occurrences when uid/rrule are missing or per-instance", () => {
+    const card = new RamsesScheduleCard();
+    document.body.appendChild(card);
+    card.setConfig({
+      entities: ["climate.living_room", "climate.bedroom"],
+      calendar_entity: "calendar.evohome_schedules",
+      mode: "overlay",
+    });
+    const hass = makeMockHass();
+    card.hass = hass;
+
+    const fridays = [
+      "2026-12-18",
+      "2026-12-25",
+      "2027-01-01",
+      "2027-01-08",
+      "2027-01-15",
+      "2027-01-22",
+      "2027-01-29",
+    ];
+    const desc = JSON.stringify({ entities: ["climate.living_room", "climate.bedroom"], temp: 20 });
+
+    // Case 1: Google Calendar / per-instance UID with rrule: null
+    card._calendarEvents = fridays.map((d) => ({
+      uid: `gcal123_${d.replace(/-/g, "")}T200000Z`,
+      summary: "20.0°C Boost",
+      description: desc,
+      start: { dateTime: `${d}T20:00:00` },
+      end: { dateTime: `${d}T21:00:00` },
+      rrule: null,
+    }));
+    card._selectedDay = 4; // Friday
+    card._render();
+    expect(card.shadowRoot.querySelectorAll(".ha-row").length).toBe(1);
+    expect(card.shadowRoot.querySelector(".badge.rec").textContent).toBe("Weekly");
+
+    // Case 2: CalDAV / missing uid and rrule: null
+    card._calendarEvents = fridays.map((d) => ({
+      uid: null,
+      summary: "20.0°C Boost",
+      description: desc,
+      start: { dateTime: `${d}T20:00:00` },
+      end: { dateTime: `${d}T21:00:00` },
+      rrule: null,
+    }));
+    card._render();
+    expect(card.shadowRoot.querySelectorAll(".ha-row").length).toBe(1);
+    expect(card.shadowRoot.querySelector(".badge.rec").textContent).toBe("Weekly");
+
+    // Case 3: Genuine single one-off occurrence stays "Once"
+    card._calendarEvents = [
+      {
+        uid: "single-1",
+        summary: "One-off Boost",
+        description: desc,
+        start: { dateTime: "2026-12-18T20:00:00" },
+        end: { dateTime: "2026-12-18T21:00:00" },
+        rrule: null,
+      },
+    ];
+    card._render();
+    expect(card.shadowRoot.querySelectorAll(".ha-row").length).toBe(1);
+    expect(card.shadowRoot.querySelector(".badge.rec").textContent).toBe("Once");
+  });
 });
 
 describe("RF retry & serialization helpers", () => {
