@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/images/logo.png" width="260" alt="RAMSES Schedule Card — Evohome · RAMSES-II · Home Assistant">
+</p>
+
 # RAMSES Schedule Card
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Default-41BDF5.svg)](https://github.com/hacs/integration)
